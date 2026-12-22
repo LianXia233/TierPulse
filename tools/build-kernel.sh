@@ -64,7 +64,12 @@ build_one() {
   # bindgen 找不到 NDK sysroot 的 stdint.h / bits 头文件。
   export BINDGEN_EXTRA_CLANG_ARGS="--sysroot=$TOOLCHAIN/sysroot"
   export "BINDGEN_EXTRA_CLANG_ARGS_${target//-/_}=--sysroot=$TOOLCHAIN/sysroot"
-  export "KCP_SYS_EXTRA_HEADER_PATH=$TOOLCHAIN/lib/clang/18/include:$TOOLCHAIN/sysroot/usr/include"
+  # 生成一个 stdint.h 转发垫片，强制 bindgen 使用 NDK sysroot 的类型定义，
+  # 避免 CI 环境里 <stdint.h> 命中宿主头文件导致 uint32_t 等类型未定义。
+  local shim_dir="$CARGO_TARGET_DIR/bindgen-shim"
+  mkdir -p "$shim_dir"
+  printf '#pragma once\n#include "%s"\n' "$TOOLCHAIN/sysroot/usr/include/stdint.h" > "$shim_dir/stdint.h"
+  export "KCP_SYS_EXTRA_HEADER_PATH=$shim_dir:$TOOLCHAIN/lib/clang/18/include:$TOOLCHAIN/sysroot/usr/include"
 
   echo "==> 构建 EasyTier Android 内核 [$abi / $target]"
   (
