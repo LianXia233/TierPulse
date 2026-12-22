@@ -196,8 +196,8 @@ pub fn parse_manifest(params: &Value) -> Result<Value, String> {
         reasons.push(format!("清单内核适配 {abi_name}，当前设备为 {device_abi}"));
     }
 
-    if !url.is_empty() && !(url.starts_with("https://") || url.starts_with("http://")) {
-        reasons.push("下载地址必须以 https:// 或 http:// 开头".into());
+    if !url.is_empty() && !url.starts_with("https://") {
+        reasons.push("下载地址必须以 https:// 开头（禁止明文 http 下载原生库）".into());
     } else if url.is_empty() && reasons.is_empty() {
         reasons.push("清单缺少内核下载地址 url".into());
     }
@@ -315,5 +315,13 @@ mod tests {
             "appVersion": "1.0.0", "deviceAbi": "x86_64"
         })).unwrap();
         assert_eq!(out2["compatible"], false);
+        let mut http_manifest = manifest.clone();
+        http_manifest["assets"]["arm64-v8a"]["url"] = json!("http://example.com/kernel-arm64.so");
+        let out3 = parse_manifest(&json!({
+            "text": http_manifest.to_string(), "currentVersion": "2.7.1+tp.1",
+            "appVersion": "1.0.0", "deviceAbi": "arm64-v8a"
+        })).unwrap();
+        assert_eq!(out3["compatible"], false, "{out3}");
+        assert!(out3["reason"].as_str().unwrap().contains("https://"));
     }
 }
