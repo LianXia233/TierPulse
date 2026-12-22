@@ -218,7 +218,7 @@ def main():
     os.makedirs(ASSETS, exist_ok=True)
     preview_fg = fg.resize((512, 512), Image.LANCZOS)
     preview_fg.save(os.path.join(ASSETS, "brand_logo.png"), "PNG", optimize=True)
-    full.resize((512, 512), Image.LANCZOS).save(os.path.join(ROOT, "build-cache", "icon_preview.png"), "PNG")
+    save_png(full.resize((512, 512), Image.LANCZOS), os.path.join(ROOT, "build-cache", "icon_preview.png"))
 
     # 自适应图标前景（108dp，内容缩放至安全区）
     fg_master = draw_foreground(1024)
