@@ -72,7 +72,7 @@ pub fn validate_net_uri(uri: &str, allow_empty_host: bool, allow_zero_port: bool
         return Err(format!("地址格式无效: {uri}"));
     }
     // WebSocket 类地址允许带路径（例如 wss://example.com:443/ws）；其他协议不允许路径。
-    let authority = if let Some((auth, path)) = rest.split_once('/') {
+    let authority = if let Some((auth, _path)) = rest.split_once('/') {
         if scheme != "ws" && scheme != "wss" {
             return Err(format!("{scheme} 地址不支持路径，请只填 host:port: {uri}"));
         }
@@ -154,6 +154,39 @@ fn validate_bps_limit(value: &str, label: &str, errors: &mut Vec<String>, warnin
     }
 }
 
+/// 校验 STUN 端点格式（与内核 client.rs 一致：支持 `txt:域名`、`host[:port]`、`[v6][:port]`，端口缺省 3478）。
+fn validate_stun_entry(raw: &str) -> Result<(), String> {
+    let s = raw.trim();
+    if s.is_empty() || s.chars().any(char::is_whitespace) || s.contains('/') || s.contains('@') {
+        return Err("请填写 host:port（或 txt:域名），不要带 tcp:// 等协议前缀".into());
+    }
+    if let Some(domain) = s.strip_prefix("txt:") {
+        if domain.is_empty() || domain.contains(':') { return Err("txt: 后应填写有效域名".into()); }
+        return Ok(());
+    }
+    if s.contains("://") {
+        return Err("请只填写 host:port，不要带 tcp:// 等协议前缀".into());
+    }
+    if let Some(rest) = s.strip_prefix('[') {
+        let Some(close) = rest.find(']') else { return Err("IPv6 地址缺少 ]".into()); };
+        let host = &rest[..close];
+        if host.parse::<Ipv6Addr>().is_err() { return Err("IPv6 地址无效".into()); }
+        let after = &rest[close + 1..];
+        if after.is_empty() { return Ok(()); }
+        let Some(port_str) = after.strip_prefix(':') else { return Err("端口格式无效".into()); };
+        let port = port_str.parse::<u16>().map_err(|_| "端口需为 1–65535".to_string())?;
+        if port == 0 { return Err("端口需为 1–65535".into()); }
+        return Ok(());
+    }
+    if let Some((host, port_str)) = s.rsplit_once(':') {
+        if host.is_empty() || host.contains(':') { return Err("IPv6 地址请用 [地址]:端口 格式".into()); }
+        let port = port_str.parse::<u16>().map_err(|_| "端口需为 1–65535".to_string())?;
+        if port == 0 { return Err("端口需为 1–65535".into()); }
+        return Ok(());
+    }
+    Ok(())
+}
+
 pub fn validate_profile(p: &Profile) -> (Vec<String>, Vec<String>) {
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
@@ -202,15 +235,58 @@ pub fn validate_profile(p: &Profile) -> (Vec<String>, Vec<String>) {
                 if let Err(e) = validate_net_uri(&peer.uri, false, false) {
                     errors.push(format!("节点 {} 地址无效：{e}", i + 1));
                 }
-                if peer.uri.trim().starts_with("derp://") && !p.secure_mode {
-                    errors.push(format!("节点 {} 使用 DERP，需开启安全模式", i + 1));
-                }
             }
         }
         "standalone" => {
             warnings.push("独立模式不会主动连接其他节点，仅监听并等待对端接入".into());
         }
         other => errors.push(format!("未知组网方式: {other}")),
+    }
+
+    // DERP 校验需与 EasyTier 内核 validate_derp_config / validate_derp_settings 完全一致，
+    // 同时覆盖手动 peers 与 publicServerUrls（内核解析前就会失败，不能放进运行时才发现）。
+    let active_peer_uris: Vec<&str> = match p.networking_method.as_str() {
+        "public" => p.public_server_urls.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect(),
+        "manual" => p.peers.iter().map(|e| e.uri.trim()).filter(|s| !s.is_empty()).collect(),
+        _ => Vec::new(),
+    };
+    let has_derp = active_peer_uris.iter().any(|u| u.to_ascii_lowercase().starts_with("derp://"));
+    if has_derp {
+        if !p.secure_mode {
+            errors.push("使用 DERP 节点必须开启安全模式".into());
+        }
+        if p.auth_mode == "credential" {
+            errors.push("DERP 节点不支持凭证认证模式，请改用预共享密钥（PSK）".into());
+        } else {
+            let secret = p.network_secret.trim();
+            if secret.len() < 16 {
+                errors.push("使用 DERP 节点要求网络密钥至少为 16 个字符（UTF-8 字节）".into());
+            } else {
+                let mut classes = 0u8;
+                for ch in secret.chars() {
+                    if ch.is_lowercase() { classes |= 1; }
+                    else if ch.is_uppercase() { classes |= 2; }
+                    else if ch.is_numeric() { classes |= 4; }
+                    else { classes |= 8; }
+                }
+                if classes.count_ones() < 2 {
+                    errors.push("使用 DERP 节点时网络密钥需至少包含小写字母、大写字母、数字、其他字符中的两类".into());
+                }
+            }
+            let lower_name = p.network_name.trim().to_ascii_lowercase();
+            if matches!(lower_name.as_str(), "default" | "easytier" | "mesh" | "network" | "test" | "vpn") {
+                errors.push("使用 DERP 节点时网络名称不能使用 default / easytier / mesh / network / test / vpn 等通用名称".into());
+            }
+        }
+    }
+
+    for (label, list) in [("STUN 服务器", &p.stun_servers), ("TCP STUN 服务器", &p.tcp_stun_servers), ("IPv6 STUN 服务器", &p.stun_servers_v6)] {
+        for s in list {
+            if s.trim().is_empty() { continue; }
+            if let Err(e) = validate_stun_entry(s) {
+                errors.push(format!("{label} “{s}” 无效：{e}"));
+            }
+        }
     }
 
     if p.dhcp {
@@ -360,6 +436,17 @@ pub fn validate_profile(p: &Profile) -> (Vec<String>, Vec<String>) {
                 let ty = r.record_type.trim().to_ascii_uppercase();
                 if ty.is_empty() || !DNS_TYPES.contains(&ty.as_str()) {
                     errors.push(format!("DNS 区域 {} 记录 {} 类型无效: {}", i + 1, j + 1, r.record_type));
+                } else {
+                    let val = r.value.trim();
+                    if ty == "A" && !val.is_empty() && Ipv4Addr::from_str(val).is_err() {
+                        errors.push(format!("DNS 区域 {} 记录 {}（A）的值必须是合法 IPv4 地址: {}", i + 1, j + 1, val));
+                    }
+                    if ty == "AAAA" && !val.is_empty() && Ipv6Addr::from_str(val).is_err() {
+                        errors.push(format!("DNS 区域 {} 记录 {}（AAAA）的值必须是合法 IPv6 地址: {}", i + 1, j + 1, val));
+                    }
+                    if matches!(ty.as_str(), "CNAME" | "NS" | "ANAME" | "PTR") && val.chars().any(char::is_whitespace) {
+                        errors.push(format!("DNS 区域 {} 记录 {}（{ty}）的目标域名不能包含空白字符", i + 1, j + 1));
+                    }
                 }
             }
         }
@@ -630,7 +717,7 @@ pub fn build_toml(profile: &Profile) -> Result<String, Vec<String>> {
         push_opt_arr(&mut out, "routes", &profile.manual_routes);
     }
     if profile.socks5_enabled {
-        push_str_line(&mut out, "socks5_proxy", &format!("socks5://0.0.0.0:{}", profile.socks5_port));
+        push_str_line(&mut out, "socks5_proxy", &format!("socks5://127.0.0.1:{}", profile.socks5_port));
     }
     push_opt_arr(&mut out, "tcp_whitelist", &profile.tcp_whitelist);
     push_opt_arr(&mut out, "udp_whitelist", &profile.udp_whitelist);
@@ -768,7 +855,6 @@ mod tests {
     use crate::model::*;
 
     #[test]
-    #[test]
     fn default_profile_requires_manual_identity() {
         let p = Profile::default();
         assert!(p.network_name.is_empty(), "网络名称默认应为空，等待用户手动填写");
@@ -867,7 +953,7 @@ mod tests {
         assert!(errors.is_empty(), "{errors:?}");
         let toml = build_toml(&p).unwrap();
         assert!(toml.contains("[[proxy_network]]"));
-        assert!(toml.contains("socks5_proxy = \"socks5://0.0.0.0:1080\""));
+        assert!(toml.contains("socks5_proxy = \"socks5://127.0.0.1:1080\""));
         assert!(toml.contains("[[port_forward]]"));
         assert!(toml.contains("[[vpn_portal_config.clients]]"));
         assert!(toml.contains("[[dns.zone]]"));
@@ -928,5 +1014,91 @@ mod tests {
         assert!(validate_net_uri("wss://example.com:443/ws?token=abc", false, false).is_err());
         assert!(validate_net_uri("tcp://example.com:11010/ws", false, false).is_err());
         assert!(validate_net_uri("wss://example.com/ws", false, false).is_err(), "缺少端口应报错");
+    }
+
+    #[test]
+    fn socks5_binds_loopback_only() {
+        let mut p = Profile::default();
+        p.network_name = "demo-mesh".into();
+        p.network_secret = "demo-secret-1234".into();
+        p.public_server_urls = vec!["tcp://public.example:11010".into()];
+        p.socks5_enabled = true;
+        p.socks5_port = 1080;
+        let toml = build_toml(&p).unwrap();
+        assert!(toml.contains("socks5_proxy = \"socks5://127.0.0.1:1080\""), "{toml}");
+        assert!(!toml.contains("0.0.0.0:1080"));
+    }
+
+    #[test]
+    fn derp_rules_match_kernel_across_peers_and_public_servers() {
+        // 公共服务器里的 derp 也会被内核识别为 DERP 节点并强制校验密钥与 secure_mode
+        let mut p = Profile::default();
+        p.network_name = "demo-mesh".into();
+        p.network_secret = "short123".into();
+        p.public_server_urls = vec!["derp://derp.example.com:11010".into()];
+        let pn = normalize_profile(p);
+        assert!(pn.secure_mode, "公共服务器中的 DERP 也应自动开启 secure_mode");
+        let (errors, _) = validate_profile(&pn);
+        assert!(errors.iter().any(|e| e.contains("至少为 16 个字符")), "{errors:?}");
+        assert!(build_toml(&pn).is_err());
+
+        let mut ok_p = pn.clone();
+        ok_p.network_secret = "StrongSecret2026".into();
+        let (ok_errors, _) = validate_profile(&ok_p);
+        assert!(ok_errors.is_empty(), "{ok_errors:?}");
+
+        // 单一字符类别（纯数字）不满足内核的至少两类字符要求
+        let mut single_class = ok_p.clone();
+        single_class.network_secret = "1234567890123456".into();
+        assert!(!validate_profile(&single_class).0.is_empty());
+
+        // 凭证认证模式与 DERP 不兼容
+        let mut cred = Profile::default();
+        cred.network_name = "demo-mesh".into();
+        cred.networking_method = "manual".into();
+        cred.peers = vec![PeerEntry { uri: "derp://derp.example.com:11010".into(), public_key: String::new() }];
+        cred.auth_mode = "credential".into();
+        cred.secure_mode = true;
+        let cred_n = normalize_profile(cred);
+        let (cerr, _) = validate_profile(&cred_n);
+        assert!(cerr.iter().any(|e| e.contains("凭证认证")), "{cerr:?}");
+        assert!(build_toml(&cred_n).is_err());
+
+        // 过于通用的网络名称会被内核拒绝
+        let mut common = ok_p.clone();
+        common.network_name = "default".into();
+        assert!(validate_profile(&common).0.iter().any(|e| e.contains("通用名称")));
+    }
+
+    #[test]
+    fn stun_and_dns_values_are_validated_before_connect() {
+        assert!(validate_stun_entry("stun.example.org:3478").is_ok());
+        assert!(validate_stun_entry("stun.example.org").is_ok());
+        assert!(validate_stun_entry("[2001:4860::1]:3478").is_ok());
+        assert!(validate_stun_entry("txt:stun.example.org").is_ok());
+        assert!(validate_stun_entry("tcp://stun.example.org:3478").is_err());
+        assert!(validate_stun_entry("stun.example.org:abc").is_err());
+        assert!(validate_stun_entry("stun.example.org:0").is_err());
+
+        let mut p = Profile::default();
+        p.network_name = "demo-mesh".into();
+        p.network_secret = "demo-secret-1234".into();
+        p.public_server_urls = vec!["tcp://public.example:11010".into()];
+        p.tcp_stun_servers = vec!["tcp://stun.example.org:3478".into()];
+        p.enable_magic_dns = true;
+        p.dns_domain = "internal.example".into();
+        p.dns_zones = vec![DnsZone {
+            origin: "internal.example.".into(),
+            ttl: 60,
+            records: vec![crate::model::DnsRecord { name: "nas".into(), record_type: "A".into(), value: "not-an-ip".into(), ttl: 0 }],
+        }];
+        let (errors, _) = validate_profile(&p);
+        assert!(errors.iter().any(|e| e.contains("TCP STUN")), "{errors:?}");
+        assert!(errors.iter().any(|e| e.contains("合法 IPv4")), "{errors:?}");
+        assert!(build_toml(&p).is_err());
+
+        p.tcp_stun_servers = vec!["stun.example.org:3478".into()];
+        p.dns_zones[0].records[0].value = "10.126.126.10".into();
+        assert!(validate_profile(&p).0.is_empty(), "{:?}", validate_profile(&p).0);
     }
 }
