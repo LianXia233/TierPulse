@@ -1,0 +1,29 @@
+# 构建产物与缓存
+/build-cache/
+/dist/
+/.tmp-tool-results/
+/app/build/
+/app/.dart_tool/
+/app/android/.gradle/
+/app/android/build/
+/app/android/app/build/
+/app/android/local.properties
+/app/android/captures/
+
+# 第三方源码（仅构建内核时克隆，体积较大）
+/third_party/EasyTier/
+
+# 工具链与系统文件
+*.log
+*.iml
+.idea/
+.vscode/
+.DS_Store
+__pycache__/
+*.pyc
+
+# 原生静态库/中间产物（最终 .so 由 tools/build-kernel.sh 与 tools/build-core.sh 生成后再放入 jniLibs）
+/core/target/
+# 原生动态库由构建脚本生成（tools/build-kernel.sh / tools/build-core.sh），不入库
+/app/android/app/src/main/jniLibs/
+/third_party/NetPulse/

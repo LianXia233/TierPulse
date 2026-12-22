@@ -1,0 +1,132 @@
+name: Build EasyTier Kernel
+
+# 独立构建 EasyTier Android 内核（easytier-android-jni），不随 APK 发布。
+# 触发方式：
+#   - 手动 workflow_dispatch，可填写版本号与是否创建 Release
+#   - 推送 kernel-v* 标签时自动构建并发布 GitHub Release（附带 kernel-manifest.json）
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "内核版本号（例如 2.7.1+tp.1）"
+        required: true
+        default: "2.7.1+tp.1"
+      release:
+        description: "是否创建 GitHub Release 并生成可供 App 使用的 kernel-manifest.json"
+        type: boolean
+        default: false
+  push:
+    tags:
+      - "kernel-v*"
+
+permissions:
+  contents: write
+
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04
+    env:
+      EASYTIER_REF: v2.7.1
+      RUSTUP_TOOLCHAIN: "1.95"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Clone EasyTier source
+        run: |
+          if [ ! -d third_party/EasyTier/easytier-contrib/easytier-android-jni ]; then
+            rm -rf third_party/EasyTier
+            git clone --depth 1 --branch "$EASYTIER_REF" --recurse-submodules --shallow-submodules \
+              https://github.com/EasyTier/EasyTier.git third_party/EasyTier
+          fi
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y protobuf-compiler clang libclang-dev pkg-config cmake make
+
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          rustup target add aarch64-linux-android --toolchain "$RUSTUP_TOOLCHAIN"
+          rustup target add armv7-linux-androideabi --toolchain "$RUSTUP_TOOLCHAIN"
+
+      - name: Locate Android NDK
+        run: |
+          if [ -z "${ANDROID_NDK_HOME:-}" ]; then
+            NDK_DIR="$(ls -d "${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}"/ndk/* 2>/dev/null | sort -V | tail -n 1)"
+            echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          fi
+          echo "PROTOC=$(command -v protoc)" >> "$GITHUB_ENV"
+          echo "PROTOC_INCLUDE=/usr/include" >> "$GITHUB_ENV"
+
+      - name: Build kernel (arm64-v8a + armeabi-v7a)
+        run: |
+          chmod +x tools/build-kernel.sh
+          ./tools/build-kernel.sh arm64-v8a armeabi-v7a
+
+      - name: Prepare artifacts and manifest
+        id: prepare
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cp build-cache/kernel/arm64-v8a/libeasytier_android_jni.so out/libeasytier_android_jni-arm64-v8a.so
+          cp build-cache/kernel/armeabi-v7a/libeasytier_android_jni.so out/libeasytier_android_jni-armeabi-v7a.so
+          if [ -n "${INPUT_VERSION:-}" ]; then
+            VERSION="$INPUT_VERSION"
+          else
+            VERSION="${REF_NAME#kernel-v}"
+          fi
+          SHA64="$(sha256sum out/libeasytier_android_jni-arm64-v8a.so | awk '{print $1}')"
+          SIZE64="$(stat -c%s out/libeasytier_android_jni-arm64-v8a.so)"
+          SHA32="$(sha256sum out/libeasytier_android_jni-armeabi-v7a.so | awk '{print $1}')"
+          SIZE32="$(stat -c%s out/libeasytier_android_jni-armeabi-v7a.so)"
+          TAG="kernel-v${VERSION}"
+          cat > out/kernel-manifest.json <<JSON
+          {
+            "schema": 1,
+            "version": "${VERSION}",
+            "abi": "easytier-android-jni-v1",
+            "minAppVersion": "1.0.0",
+            "notes": "TierPulse 独立 EasyTier 内核 ${VERSION}（基于 EasyTier ${EASYTIER_REF} 构建）",
+            "assets": {
+              "arm64-v8a": {
+                "url": "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}/libeasytier_android_jni-arm64-v8a.so",
+                "sha256": "${SHA64}",
+                "size": ${SIZE64}
+              },
+              "armeabi-v7a": {
+                "url": "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}/libeasytier_android_jni-armeabi-v7a.so",
+                "sha256": "${SHA32}",
+                "size": ${SIZE32}
+              }
+            }
+          }
+          JSON
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "--- manifest ---"
+          cat out/kernel-manifest.json
+
+      - name: Upload kernel artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: easytier-kernel
+          path: out/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' || inputs.release == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.prepare.outputs.version }}
+          TAG: ${{ steps.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" out/libeasytier_android_jni-arm64-v8a.so out/libeasytier_android_jni-armeabi-v7a.so out/kernel-manifest.json \
+              --title "EasyTier Kernel ${VERSION}" --notes "独立 EasyTier Android 内核 ${VERSION}（easytier-android-jni，未改动 JNI ABI）。"
+          gh release upload "$TAG" out/libeasytier_android_jni-arm64-v8a.so out/libeasytier_android_jni-armeabi-v7a.so out/kernel-manifest.json --clobber

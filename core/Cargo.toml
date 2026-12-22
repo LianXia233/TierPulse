@@ -1,0 +1,29 @@
+[package]
+name = "tierpulse_core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "TierPulse 的 Rust + Tokio 控制面：配置生成与校验、遥测聚合、诊断与内核制品验证"
+
+[lib]
+name = "tierpulse_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+base64 = "0.22"
+getrandom = "0.3"
+jni = { version = "0.21", default-features = false }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros", "fs", "io-util"] }
+uuid = { version = "1", features = ["v4"] }
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 8
+panic = "abort"
+strip = true

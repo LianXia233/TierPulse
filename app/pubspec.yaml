@@ -1,0 +1,21 @@
+name: tierpulse
+description: "TierPulse — 基于 EasyTier 内核的 Android 点对点组网客户端（Flutter + Rust/Tokio）"
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/brand_logo.png
