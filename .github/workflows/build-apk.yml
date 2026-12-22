@@ -132,6 +132,21 @@ jobs:
           flutter analyze --no-fatal-infos
           flutter test
 
+      - name: Restore persistent release signing keystore
+        env:
+          TIERPULSE_KEYSTORE_BASE64: ${{ secrets.TIERPULSE_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -n "${TIERPULSE_KEYSTORE_BASE64:-}" ]; then
+            echo "$TIERPULSE_KEYSTORE_BASE64" | base64 --decode > "$HOME/tierpulse-release.jks"
+            echo "TIERPULSE_KEYSTORE_FILE=$HOME/tierpulse-release.jks" >> "$GITHUB_ENV"
+          elif [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+            echo "::error::发布 v* 标签前必须配置 TIERPULSE_KEYSTORE_BASE64 等 Release 签名 Secrets，避免发布不可覆盖升级的 APK"
+            exit 1
+          else
+            echo "::warning::未配置 TIERPULSE_KEYSTORE_BASE64，本测试构建将使用临时 debug 签名"
+          fi
+
       - name: Build release APK (arm64-v8a)
         working-directory: app
         run: |
@@ -145,6 +160,9 @@ jobs:
           ls -lh
         env:
           INPUT_VERSION: ${{ inputs.version }}
+          TIERPULSE_KEYSTORE_PASSWORD: ${{ secrets.TIERPULSE_KEYSTORE_PASSWORD }}
+          TIERPULSE_KEY_ALIAS: ${{ secrets.TIERPULSE_KEY_ALIAS }}
+          TIERPULSE_KEY_PASSWORD: ${{ secrets.TIERPULSE_KEY_PASSWORD }}
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v7
