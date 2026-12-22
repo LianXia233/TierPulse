@@ -168,7 +168,7 @@ flutter build apk --release
 # 发布时复制到 dist/TierPulse-<版本>-arm64-v8a.apk 并附带 .sha256
 ```
 
-> 当前 release 构建使用 debug 签名，便于直接安装体验；正式分发请在 `app/android/app/build.gradle.kts` 中改为自己的 release keystore。
+> release 构建默认从环境变量 `TIERPULSE_KEYSTORE_FILE` / `TIERPULSE_KEYSTORE_PASSWORD` / `TIERPULSE_KEY_ALIAS` / `TIERPULSE_KEY_PASSWORD` 读取持久签名（CI 通过同名 Secrets 注入）；未配置时回退 debug 签名并在构建日志给出警告。可运行 `bash tools/setup-release-signing.sh` 一键生成本地密钥库并上传 4 个 GitHub Secrets（密钥库与密码不入库）。
 >
 > 运行 `flutter build` 需要 `JAVA_HOME` 指向 JDK 17、`ANDROID_HOME` 指向 Android SDK。若处于 TLS 拦截网络，可将系统 CA 导入信任库并通过 `GRADLE_OPTS="-Djavax.net.ssl.trustStore=..."` 传给 Gradle。
 
@@ -188,9 +188,9 @@ TierPulse 的内置内核版本为 EasyTier **2.7.1**。独立更新流程：
 
 1. 使用 `tools/build-kernel.sh` 或 GitHub Actions `Build EasyTier Kernel` 构建新版 `libeasytier_android_jni.so`（未改动 JNI ABI）。
 2. 在 GitHub 仓库创建 Release，把 `libeasytier_android_jni.so` 与 `kernel-manifest.json`（格式见 [`kernel-manifest.example.json`](kernel-manifest.example.json) 与 [`docs/KERNEL_UPDATE.md`](docs/KERNEL_UPDATE.md)）作为 Release 附件上传。
-3. App 已**预设 GitHub Releases 地址**：`https://github.com/<默认仓库>/releases/latest/download/kernel-manifest.json`（默认仓库 `LianXia233/TierPulse`，可用 `--dart-define=TIERPULSE_GITHUB_REPO=owner/repo` 在构建时改掉，也可在「设置 → 内核管理 → 更换仓库」里改）。只要发布新的 Release，地址无需变化；也支持切换为自定义 `http(s)://` / `file://` 地址。
+3. App 已**预设 GitHub Releases 固定标签地址**：`https://github.com/<默认仓库>/releases/download/kernel-latest/kernel-manifest.json`（默认仓库 `LianXia233/TierPulse`，可用 `--dart-define=TIERPULSE_GITHUB_REPO=owner/repo` 在构建时改掉，也可在「设置 → 内核管理 → 更换仓库」里改）。内核发布 workflow 会把清单同步到固定的 `kernel-latest` Release，发布 App `v*` Release 不会抢占或改变该地址。清单只允许 `https://` 直连拉取（不经过第三方镜像）；下载加速源仅用于二进制下载，二进制 `url` 同样仅允许 `https://` 且严格按清单 SHA-256 校验。
 4. App 启动后**自动检测更新**（约 1.6 秒后静默检查，之后每 6 小时复查；失败只记入事件日志，不打扰使用）。发现兼容新版本时，仪表盘顶部显示「发现新内核 vX」提示条、设置页「内核管理」卡片徽标变为「新内核 vX」。
-5. **加速源可选**：自动（gh-proxy.com → gh-proxy 香港 hk.gh-proxy.com → 直连）、GitHub 直连、gh-proxy.com、gh-proxy.org、gh-proxy 香港、ghfast.top（备选）、自定义前缀。清单拉取与内核下载都按候选顺序尝试，加速源失败自动回退直连；内核文件始终按清单中的 SHA-256 强制校验。
+5. **加速源可选**：自动（gh-proxy.com → gh-proxy 香港 hk.gh-proxy.com → 直连）、GitHub 直连、gh-proxy.com、gh-proxy.org、gh-proxy 香港、ghfast.top（备选）、自定义 `https://` 前缀。更新清单只通过 HTTPS 直连拉取（不经过第三方镜像包装），加速源仅作用于内核二进制下载并在失败时自动回退直连；二进制 `url` 只允许 `https://`，文件始终按 HTTPS 直连清单中的 SHA-256 强制校验。
 6. 点击「检查内核更新」/安装 → Rust 核心解析清单并判断 ABI、最低 App 版本与版本号新旧 → 下载到缓存目录 → Rust 校验 SHA-256、ELF 架构（aarch64）与必需 JNI 符号（`setTunFd`、`parseConfig`、`runNetworkInstance`、`collectNetworkInfos`、`callJsonRpc`、`getLastError` 等）→ Kotlin 安装到 `filesDir/kernel/<version>/libeasytier_android_jni.so` 并写 `active.json`。
 7. 重启 App 后 `KernelLoader` 优先加载 `filesDir` 中的独立内核（先尝试 `System.load(绝对路径)`；受 Android 10+ W^X 限制时，由 Rust 核心的 `KernelLoader.nativeMemfdFromFile` 通过 `memfd_create` 生成只读匿名内存文件，再 `System.load("/proc/self/fd/<fd>")`；仍失败则 `System.loadLibrary` 回退内置库）。加载失败会自动回退内置 2.7.1 并在「内核自检」显示 `loadError`。
 8. 在「设置 → 内核管理」可一键「回退内置内核」。
@@ -201,10 +201,10 @@ CI 发布的清单示例与生成逻辑见 `.github/workflows/build-kernel.yml`�
 
 ## 测试与验证
 
-- Rust 核心：`cd core && cargo test`（17 个单元测试：默认配置要求手动填写网络名称/密钥、归一化、校验、TOML 生成、遥测汇总、流量历史、清单解析、产物校验、FFI 往返、未知方法等）
+- Rust 核心：`cd core && cargo test`（24 个单元测试：默认配置要求手动填写网络名称/密钥、归一化、校验、TOML 生成、遥测汇总、流量历史、清单解析、产物校验、FFI 往返、未知方法等）
 - Flutter：`cd app && flutter analyze && flutter test`（标签格式化、速率换算、工具标题、GitHub Releases 预设地址规范化、加速源前缀改写、候选地址顺序等 7 项）
 - 产物检查：`file` / `readelf` / `llvm-nm -D` 确认两个 `.so` 均为 `ELF 64-bit LSB shared object, ARM aarch64`，并确认导出 `Java_com_easytier_jni_EasyTierJNI_*` 与 `tp_call` / `tp_free` / `tp_abi_version`
-- APK：`unzip -l` 确认 `lib/arm64-v8a/libeasytier_android_jni.so` 与 `libtierpulse_core.so` 已打包，`apksigner verify` 校验签名（debug 签名）
+- APK：`unzip -l` 确认 `lib/arm64-v8a/libeasytier_android_jni.so` 与 `libtierpulse_core.so` 已打包，`apksigner verify --print-certs` 校验签名证书（配置 Release Secrets 后为持久 release 证书）
 
 ## 已知限制与说明
 

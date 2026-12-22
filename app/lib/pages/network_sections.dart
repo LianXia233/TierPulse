@@ -76,11 +76,11 @@ class RoutingSection extends StatelessWidget {
         if (enableManual)
           TpStringListEditor(
             label: '路由条目',
-            subtitle: '格式：目标 CIDR 或 “目标 CIDR via 下一跳虚拟 IP”',
+            subtitle: '格式：目标 IPv4 CIDR 网段（内核通过组网路由转发）',
             icon: Icons.route_rounded,
             values: _l(p, 'manualRoutes'),
-            suggestions: const ['192.168.1.0/24', '10.20.0.0/16', '192.168.1.0/24 via 10.126.126.2'],
-            hint: '192.168.1.0/24 或 192.168.1.0/24 via 10.126.126.2',
+            suggestions: const ['192.168.1.0/24', '10.20.0.0/16', '172.16.0.0/24'],
+            hint: '192.168.1.0/24',
             emptyLabel: '暂无手动路由',
             onChanged: (v) => store.updateActiveProfile((x) => writeStringList(x, 'manualRoutes', v)),
           ),

@@ -121,13 +121,8 @@ class KernelUpdateService {
     if (uri == null || url.trim().isEmpty) {
       throw Exception('更新源地址为空');
     }
-    if (uri.scheme == 'file' || uri.scheme.isEmpty) {
-      final f = File(uri.scheme == 'file' ? uri.toFilePath() : url.trim());
-      if (!await f.exists()) throw Exception('更新清单文件不存在');
-      return await f.readAsString();
-    }
-    if (uri.scheme != 'http' && uri.scheme != 'https') {
-      throw Exception('更新源仅支持 http / https / file');
+    if (uri.scheme != 'https') {
+      throw Exception('更新清单必须通过 https:// 直连拉取');
     }
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 20);
     try {
@@ -156,7 +151,8 @@ class KernelUpdateService {
     String mirrorId = 'auto',
     String customPrefix = '',
   }) async {
-    final candidates = kernelUrlCandidates(url, mirrorId, customPrefix);
+    // 清单只直连拉取，不经过镜像；mirrorId / customPrefix 仅作用于后续二进制下载。
+    final candidates = kernelManifestCandidates(url);
     final errors = <String>[];
     var allNotFound = true;
     for (var i = 0; i < candidates.length; i++) {
@@ -205,8 +201,8 @@ class KernelUpdateService {
     final sha = (manifest['sha256'] as String? ?? '').trim().toLowerCase();
     final version = (manifest['version'] as String? ?? '').trim();
     final parsed = Uri.tryParse(rawUrl);
-    if (parsed == null || (parsed.scheme != 'http' && parsed.scheme != 'https')) {
-      throw Exception('清单中的下载地址无效');
+    if (parsed == null || parsed.scheme != 'https' || parsed.host.isEmpty) {
+      throw Exception('清单中的下载地址无效（必须是 https:// 地址）');
     }
     if (version.isEmpty || sha.isEmpty) {
       throw Exception('清单缺少版本号或 SHA-256');
@@ -220,6 +216,9 @@ class KernelUpdateService {
       final client = HttpClient()..connectionTimeout = const Duration(seconds: 20);
       try {
         final uri = Uri.parse(candidate);
+        if (uri.scheme != 'https') {
+          throw Exception('内核下载地址必须为 https://');
+        }
         final req = await client.getUrl(uri).timeout(const Duration(seconds: 25));
         req.headers.set(HttpHeaders.userAgentHeader, 'TierPulse-KernelUpdater/1.0');
         final resp = await req.close().timeout(const Duration(seconds: 30));

@@ -455,7 +455,8 @@ pub fn normalize_profile(mut p: Profile) -> Profile {
     // 认证模式与安全模式保持一致
     let needs_secure = p.auth_mode == "credential"
         || p.secure_mode
-        || p.peers.iter().any(|peer| peer.uri.starts_with("derp://"));
+        || p.peers.iter().any(|peer| peer.uri.trim().to_ascii_lowercase().starts_with("derp://"))
+        || p.public_server_urls.iter().any(|u| u.trim().to_ascii_lowercase().starts_with("derp://"));
     if needs_secure {
         p.secure_mode = true;
         if p.secure_private_key.is_empty() || p.secure_public_key.is_empty() {

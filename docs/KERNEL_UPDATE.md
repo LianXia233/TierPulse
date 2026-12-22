@@ -2,9 +2,12 @@
 
 TierPulse 的 EasyTier 内核（`libeasytier_android_jni.so`）与 APK 解耦：只要新版内核保持与官方 `easytier-android-jni` 相同的 JNI 导出符号（即 `abi = "easytier-android-jni-v1"`），就可以直接在 App 内「检查更新 → 下载校验 → 安装 → 重启生效」，无需重新发布 APK。
 
-App 已预设 GitHub Releases 更新源：`https://github.com/<owner>/<repo>/releases/latest/download/kernel-manifest.json`（默认仓库 `LianXia233/TierPulse`，构建时可用 `--dart-define=TIERPULSE_GITHUB_REPO=owner/repo` 覆盖，也可在设置页「更换仓库」修改）。只要把 `kernel-manifest.json` 与 `libeasytier_android_jni.so` 作为最新 Release 的附件上传即可。App 启动后会自动检测（每 6 小时复查），发现新版本时在仪表盘与设置页提示。
+App 已预设 GitHub Releases 固定标签更新源：`https://github.com/<owner>/<repo>/releases/download/kernel-latest/kernel-manifest.json`（默认仓库 `LianXia233/TierPulse`，构建时可用 `--dart-define=TIERPULSE_GITHUB_REPO=owner/repo` 覆盖，也可在设置页「更换仓库」修改）。`Build EasyTier Kernel` workflow 会同时发布版本化标签（`kernel-v<version>`）与固定标签（`kernel-latest`）两个 Release，因此后续发布 App `v*` Release 抢占 GitHub `latest` 也不会导致清单 404。App 启动后会自动检测（每 6 小时复查），发现新版本时在仪表盘与设置页提示。
 
-下载清单与内核时可选加速源：自动（gh-proxy.com → gh-proxy 香港 hk.gh-proxy.com → 直连）、GitHub 直连、gh-proxy.com、gh-proxy.org、gh-proxy 香港、ghfast.top（备选）、自定义前缀；任一候选失败会自动尝试下一个，最终下载的内核始终按清单里的 SHA-256 校验。
+安全约束：
+- **清单只通过 HTTPS 直连拉取**，绝不经过第三方加速镜像包装（防止镜像同时篡改清单哈希与二进制）；也不支持 `http://` 或 `file://` 清单地址。
+- 下载 `.so` 二进制时可选加速源：自动（gh-proxy.com → gh-proxy 香港 hk.gh-proxy.com → 直连）、GitHub 直连、gh-proxy.com、gh-proxy.org、gh-proxy 香港、ghfast.top（备选）、自定义 `https://` 前缀；任一候选失败会自动尝试下一个，最终下载的内核始终按 HTTPS 直连清单里的 SHA-256 校验。
+- 清单内的二进制 `url` 只允许 `https://`（禁止明文 `http://`）。
 
 ## 1. 更新清单（kernel-manifest.json）
 
@@ -34,7 +37,7 @@ App 已预设 GitHub Releases 更新源：`https://github.com/<owner>/<repo>/rel
 | `minAppVersion` | 可选。若当前 App 版本低于此值则判定不兼容 |
 | `notes` | 可选。展示给用户的更新说明 |
 | `assets` | 按设备 ABI 选择（`arm64-v8a`，兼容别名 `arm64` / `armv7`）。也可以省略 `assets`，在顶层直接写 `url` / `sha256` / `size` |
-| `url` | 必填。仅允许 `http://` 或 `https://` |
+| `url` | 必填。仅允许 `https://`（明文 http 会被拒绝） |
 | `sha256` | 必填。64 位十六进制，下载后强制校验，不匹配则拒绝安装 |
 | `size` | 建议填写。用于进度显示与合理范围校验（内核约 10–80 MB） |
 
@@ -44,12 +47,12 @@ App 端可在「设置 → 内核管理 → 生成清单模板」中按当前设
 
 ### 方式 A：GitHub Actions（推荐）
 
-1. 推送标签 `kernel-v2.7.1+tp.1`（或手动运行 `Build EasyTier Kernel` 并填写 version、勾选 release）。
+1. 推送标签 `kernel-v2.7.1+tp.1`；或手动运行 `Build EasyTier Kernel` 并填写 version、勾选 release；或直接更新 `main` 上的 `tools/kernel-version.txt`（或 `tools/build-kernel.sh` / `build-kernel.yml`），推送后会自动触发构建与发布。
 2. workflow 会：
    - 克隆 EasyTier `v2.7.1`（或修改 `EASYTIER_REF` 指向新版本）
    - 用 `tools/build-kernel.sh` 构建 `arm64-v8a` 与 `armeabi-v7a` 内核
    - 计算 SHA-256 与文件大小，生成 `kernel-manifest.json` 并附带在 Release 中
-3. 把 `kernel-manifest.json` 与 `libeasytier_android_jni.so` 作为 Release 附件上传（地址保持 `releases/latest/download/kernel-manifest.json` 即可）。如需换仓库，把 Release 中 `kernel-manifest.json` 的下载链接（`https://github.com/<owner>/<repo>/releases/latest/download/kernel-manifest.json` 或具体 tag 的链接）填入 App 设置页即可。
+3. workflow 会自动把产物上传到版本标签 `kernel-v<version>` 与固定标签 `kernel-latest`（标记 `--latest=false`，不抢占 GitHub latest）。App 默认地址 `releases/download/kernel-latest/kernel-manifest.json` 无需修改即可读到新清单。如需换仓库，可在设置页直接修改仓库名，或填写具体标签下 `kernel-manifest.json` 的 https 链接。
 
 ### 方式 B：本地构建并自行托管
 
@@ -65,7 +68,7 @@ stat -c%s build-cache/kernel/arm64-v8a/libeasytier_android_jni.so
 
 ## 3. 校验与安装流程
 
-1. `KernelUpdateService.checkManifest`：拉取清单文本（支持 `http/https/file` 或本地路径）→ Rust `kernel/parse_manifest` 返回 `{compatible, isNewer, reason, manifest}`。
+1. `KernelUpdateService.checkManifest`：HTTPS 直连拉取清单文本（不经过镜像）→ Rust `kernel/parse_manifest` 返回 `{compatible, isNewer, reason, manifest}`（清单内 `url` 强制 `https://`）。
 2. 用户点击安装 → 下载到 `cacheDir/kernel_update_<ts>.so`，实时回调进度。
 3. Rust `kernel/validate_artifact`：
    - 文件存在、大小在合理区间

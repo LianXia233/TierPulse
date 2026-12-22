@@ -6,10 +6,14 @@ const String kDefaultGithubRepo = String.fromEnvironment(
   defaultValue: 'LianXia233/TierPulse',
 );
 
-/// GitHub Releases 最新版本的更新清单地址。
+/// 固定存放内核 Release 与更新清单的 GitHub 标签（由 build-kernel.yml 维护）。
+/// 使用固定标签而非 `releases/latest`，避免发 App `v*` Release 时抢占 latest 导致清单 404。
+const String kKernelReleaseTag = 'kernel-latest';
+
+/// GitHub Releases 固定内核标签的更新清单地址。
 String githubReleaseManifestUrl(String repo) {
   final clean = normalizeGithubRepo(repo);
-  return 'https://github.com/$clean/releases/latest/download/kernel-manifest.json';
+  return 'https://github.com/$clean/releases/download/$kKernelReleaseTag/kernel-manifest.json';
 }
 
 final String kDefaultKernelManifestUrl = githubReleaseManifestUrl(kDefaultGithubRepo);
@@ -29,7 +33,31 @@ String normalizeGithubRepo(String input) {
 bool isGithubReleaseManifestUrl(String url) {
   final u = Uri.tryParse(url.trim());
   if (u == null || u.host.toLowerCase() != 'github.com') return false;
-  return u.path.endsWith('/releases/latest/download/kernel-manifest.json');
+  return RegExp(r'^/[^/]+/[^/]+/releases/(latest/download/[^/]+|download/[^/]+/[^/]+)$').hasMatch(u.path) &&
+      u.path.endsWith('/kernel-manifest.json');
+}
+
+/// 旧版本保存在本地的 `releases/latest` 默认清单地址迁移为固定 `kernel-latest` 标签地址。
+String migrateKernelManifestUrl(String url) {
+  final s = url.trim();
+  final u = Uri.tryParse(s);
+  if (u != null && u.host.toLowerCase() == 'github.com' &&
+      u.path.endsWith('/releases/latest/download/kernel-manifest.json')) {
+    final repo = githubRepoFromManifestUrl(s);
+    if (repo.isNotEmpty) return githubReleaseManifestUrl(repo);
+  }
+  return s;
+}
+
+/// 更新清单拉取候选地址：只允许 HTTPS 直连，绝不通过第三方镜像包装。
+/// 镜像若同时控制清单与二进制哈希，SHA-256 校验即失效（供应链远程代码执行风险）。
+List<String> kernelManifestCandidates(String url) {
+  final raw = url.trim();
+  final uri = Uri.tryParse(raw);
+  if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) {
+    throw Exception('更新清单地址必须是 https:// 地址（不支持 http 或 file:// 本机路径）');
+  }
+  return [raw];
 }
 
 String githubRepoFromManifestUrl(String url) {
@@ -43,7 +71,7 @@ String githubRepoFromManifestUrl(String url) {
 /// 加速源选项（实测可用的 GitHub 加速节点；失败会自动回退到下一个候选 / 直连）。
 /// `prefix` 为空表示需要用户填写自定义前缀。
 const List<TpOption<String>> kKernelMirrors = [
-  TpOption('auto', '自动', '按 gh-proxy.com → gh-proxy 香港 → GitHub 直连 顺序尝试'),
+  TpOption('auto', '自动', '二进制下载加速：按 gh-proxy.com → 香港节点 → GitHub 直连尝试（清单始终 HTTPS 直连）'),
   TpOption('direct', 'GitHub 直连', '直连 github.com 与对象存储，不经过第三方'),
   TpOption('ghproxy', 'gh-proxy.com', 'https://gh-proxy.com/'),
   TpOption('ghproxy_org', 'gh-proxy.org', 'https://gh-proxy.org/'),
@@ -66,12 +94,12 @@ String kernelMirrorLabel(String id) {
   return '自动';
 }
 
-/// 规范化自定义加速前缀：只接受 http(s)，自动补齐末尾 `/`。非法返回空串。
+/// 规范化自定义加速前缀：只接受 https://，自动补齐末尾 `/`。非法（含 http://）返回空串。
 String normalizeMirrorPrefix(String input) {
   var s = input.trim();
   if (s.isEmpty) return '';
   final uri = Uri.tryParse(s);
-  if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https') || uri.host.isEmpty) return '';
+  if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) return '';
   if (!s.endsWith('/')) s = '$s/';
   return s;
 }
@@ -96,7 +124,8 @@ String applyMirrorPrefix(String url, String prefix) {
   return '$cleanPrefix${url.trim()}';
 }
 
-/// 返回按优先级排列的候选地址列表（去重）。
+/// 返回内核二进制下载候选地址（仅用于 .so 资产下载，不用于清单拉取）。
+/// 加速镜像返回的哈希不可信，SHA-256 必须来自 HTTPS 直连获取的清单。
 ///
 /// - `direct`：仅直连
 /// - `auto`：gh-proxy.com → hk.gh-proxy.com → 直连

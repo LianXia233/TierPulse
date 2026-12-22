@@ -4,6 +4,7 @@ name: Build EasyTier Kernel
 # 触发方式：
 #   - 手动 workflow_dispatch，可填写版本号与是否创建 Release
 #   - 推送 kernel-v* 标签时自动构建并发布 GitHub Release（附带 kernel-manifest.json）
+#   - main 分支上内核构建脚本 / 版本文件 / 本工作流变更时自动构建并发布固定清单通道 kernel-latest
 on:
   workflow_dispatch:
     inputs:
@@ -18,6 +19,12 @@ on:
   push:
     tags:
       - "kernel-v*"
+    branches:
+      - main
+    paths:
+      - ".github/workflows/build-kernel.yml"
+      - "tools/build-kernel.sh"
+      - "tools/kernel-version.txt"
 
 permissions:
   contents: write
@@ -76,8 +83,10 @@ jobs:
           cp build-cache/kernel/armeabi-v7a/libeasytier_android_jni.so out/libeasytier_android_jni-armeabi-v7a.so
           if [ -n "${INPUT_VERSION:-}" ]; then
             VERSION="$INPUT_VERSION"
-          else
+          elif [[ "${REF_NAME:-}" == kernel-v* ]]; then
             VERSION="${REF_NAME#kernel-v}"
+          else
+            VERSION="$(tr -d '[:space:]' < tools/kernel-version.txt)"
           fi
           SHA64="$(sha256sum out/libeasytier_android_jni-arm64-v8a.so | awk '{print $1}')"
           SIZE64="$(stat -c%s out/libeasytier_android_jni-arm64-v8a.so)"
@@ -126,7 +135,15 @@ jobs:
           TAG: ${{ steps.prepare.outputs.tag }}
         run: |
           set -euo pipefail
+          # 1. 发布不可变版本标签 Release（清单内二进制 url 指向该不可变标签，便于追溯）
           gh release view "$TAG" >/dev/null 2>&1 || \
-            gh release create "$TAG" out/libeasytier_android_jni-arm64-v8a.so out/libeasytier_android_jni-armeabi-v7a.so out/kernel-manifest.json \
+            gh release create "$TAG" --latest=false \
               --title "EasyTier Kernel ${VERSION}" --notes "独立 EasyTier Android 内核 ${VERSION}（easytier-android-jni，未改动 JNI ABI）。"
           gh release upload "$TAG" out/libeasytier_android_jni-arm64-v8a.so out/libeasytier_android_jni-armeabi-v7a.so out/kernel-manifest.json --clobber
+
+          # 2. 同步到固定标签 kernel-latest（App 默认清单地址固定指向它，不受 v* App Release 抢占 latest 影响）
+          FIXED_TAG="kernel-latest"
+          gh release view "$FIXED_TAG" >/dev/null 2>&1 || \
+            gh release create "$FIXED_TAG" --latest=false \
+              --title "EasyTier Kernel (stable manifest channel)" --notes "固定内核更新清单通道：App 默认拉取此 Release 中的 kernel-manifest.json。"
+          gh release upload "$FIXED_TAG" out/libeasytier_android_jni-arm64-v8a.so out/libeasytier_android_jni-armeabi-v7a.so out/kernel-manifest.json --clobber

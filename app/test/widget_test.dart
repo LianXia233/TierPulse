@@ -45,7 +45,7 @@ void main() {
     expect(normalizeGithubRepo('github.com/owner/repo/'), 'owner/repo');
     expect(normalizeGithubRepo('bad repo'), '');
     expect(normalizeGithubRepo('justowner'), '');
-    expect(githubReleaseManifestUrl('owner/repo'), 'https://github.com/owner/repo/releases/latest/download/kernel-manifest.json');
+    expect(githubReleaseManifestUrl('owner/repo'), 'https://github.com/owner/repo/releases/download/kernel-latest/kernel-manifest.json');
     expect(kDefaultKernelManifestUrl, startsWith('https://github.com/'));
     expect(isGithubReleaseManifestUrl(kDefaultKernelManifestUrl), isTrue);
     expect(isGithubReleaseManifestUrl('https://example.com/kernel-manifest.json'), isFalse);
@@ -63,9 +63,24 @@ void main() {
     expect(applyMirrorPrefix('file:///tmp/lib.so', 'https://ghfast.top/'), 'file:///tmp/lib.so');
     expect(normalizeMirrorPrefix('https://mirror.example'), 'https://mirror.example/');
     expect(normalizeMirrorPrefix('mirror.example'), '');
+    expect(normalizeMirrorPrefix('http://mirror.example/'), '');
     // 已带前缀不重复拼接
     final once = applyMirrorPrefix(gh, 'https://ghfast.top/');
     expect(applyMirrorPrefix(once, 'https://ghfast.top/'), once);
+  });
+
+  test('内核清单只走 HTTPS 直连且默认指向固定 kernel-latest 标签', () {
+    expect(
+      githubReleaseManifestUrl('LianXia233/TierPulse'),
+      'https://github.com/LianXia233/TierPulse/releases/download/kernel-latest/kernel-manifest.json',
+    );
+    expect(
+      migrateKernelManifestUrl('https://github.com/LianXia233/TierPulse/releases/latest/download/kernel-manifest.json'),
+      githubReleaseManifestUrl('LianXia233/TierPulse'),
+    );
+    final def = kDefaultKernelManifestUrl;
+    expect(kernelManifestCandidates(def), [def]);
+    expect(() => kernelManifestCandidates('http://example.com/kernel-manifest.json'), throwsException);
   });
 
   test('候选地址顺序：直连 / 自动 / 指定镜像 / 自定义 / 本地文件', () {

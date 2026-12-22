@@ -483,8 +483,8 @@ class _AddressSection extends StatelessWidget {
           subtitle: '用于探测公网地址与 NAT 类型（UDP）',
           icon: Icons.radar_rounded,
           values: readStringList(p, 'stunServers'),
-          suggestions: const ['stun.example.com:3478'],
-          hint: 'host:port',
+          hint: 'host:port（可省略端口，默认 3478）',
+          validate: (v) => _stunFormatError(v),
           emptyLabel: '使用内核内置默认列表',
           onChanged: (v) => store.updateActiveProfile((x) => writeStringList(x, 'stunServers', v)),
         ),
@@ -493,8 +493,8 @@ class _AddressSection extends StatelessWidget {
           subtitle: '在 UDP 受限网络中通过 TCP 探测公网映射',
           icon: Icons.radar_rounded,
           values: readStringList(p, 'tcpStunServers'),
-          suggestions: const ['tcp://stun.example.com:3478'],
-          hint: 'host:port',
+          hint: 'host:port（不要带 tcp:// 前缀）',
+          validate: (v) => _stunFormatError(v),
           emptyLabel: '未配置',
           onChanged: (v) => store.updateActiveProfile((x) => writeStringList(x, 'tcpStunServers', v)),
         ),
@@ -503,8 +503,8 @@ class _AddressSection extends StatelessWidget {
           subtitle: '用于 IPv6 下的公网地址探测',
           icon: Icons.radar_rounded,
           values: readStringList(p, 'stunServersV6'),
-          suggestions: const ['[2001:db8::1]:3478'],
-          hint: '[ipv6]:port',
+          hint: '[ipv6]:port（不要带协议前缀）',
+          validate: (v) => _stunFormatError(v),
           emptyLabel: '未配置',
           onChanged: (v) => store.updateActiveProfile((x) => writeStringList(x, 'stunServersV6', v)),
         ),
@@ -1033,4 +1033,31 @@ class _ResultBullets extends StatelessWidget {
       ),
     );
   }
+}
+
+String? _stunFormatError(String value) {
+  final v = value.trim();
+  if (v.isEmpty) return '请输入 STUN 服务器地址';
+  if (v.contains(RegExp(r'\s')) || v.contains('/') || v.contains('@')) {
+    return '格式应为 host:port（不要带 tcp:// 前缀）';
+  }
+  if (v.startsWith('txt:')) {
+    final domain = v.substring(4);
+    return domain.isEmpty || domain.contains(':') ? 'txt: 后应填写域名' : null;
+  }
+  if (v.startsWith('[')) {
+    final close = v.indexOf(']');
+    if (close < 0) return 'IPv6 地址缺少 ]';
+    final after = v.substring(close + 1);
+    if (after.isEmpty) return null;
+    if (!after.startsWith(':')) return '端口格式无效';
+    final port = int.tryParse(after.substring(1));
+    return (port != null && port >= 1 && port <= 65535) ? null : '端口需在 1–65535 之间';
+  }
+  final idx = v.lastIndexOf(':');
+  if (idx < 0) return null; // 缺省端口 3478
+  final host = v.substring(0, idx);
+  final port = int.tryParse(v.substring(idx + 1));
+  if (host.isEmpty || host.contains(':')) return 'IPv6 地址请写成 [地址]:端口';
+  return (port != null && port >= 1 && port <= 65535) ? null : '端口需在 1–65535 之间';
 }

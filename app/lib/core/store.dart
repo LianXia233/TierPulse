@@ -95,9 +95,12 @@ class TpStore extends ChangeNotifier {
 
   /// 设置页展示用：当前更新清单按加速源展开后的候选主机顺序。
   List<String> get kernelUrlPreviewHosts {
-    final url = kernelManifestUrl.trim();
-    if (url.isEmpty) return const [];
-    final candidates = kernelUrlCandidates(url, kernelMirrorId, kernelMirrorCustom);
+    final repo = kernelGithubRepo;
+    final assetUrl = repo.isNotEmpty
+        ? 'https://github.com/$repo/releases/download/$kKernelReleaseTag/libeasytier_android_jni.so'
+        : kernelManifestUrl.trim();
+    if (assetUrl.isEmpty) return const [];
+    final candidates = kernelUrlCandidates(assetUrl, kernelMirrorId, kernelMirrorCustom);
     return candidates.map((u) {
       final uri = Uri.tryParse(u);
       if (uri == null) return u;
@@ -142,8 +145,21 @@ class TpStore extends ChangeNotifier {
     Map<String, dynamic>? saved;
     try {
       final f = File(_stateFile);
+      final tmp = File(_stateFile + '.tmp');
       if (await f.exists()) {
-        saved = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
+        try {
+          saved = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
+        } catch (_) {
+          saved = null;
+        }
+      }
+      // 旧版非原子“先删后改名”若在中途被杀死会遗留 .tmp，这里做兜底恢复。
+      if (saved == null && await tmp.exists()) {
+        try {
+          saved = jsonDecode(await tmp.readAsString()) as Map<String, dynamic>;
+        } catch (_) {
+          saved = null;
+        }
       }
     } catch (_) {
       saved = null;
@@ -155,7 +171,7 @@ class TpStore extends ChangeNotifier {
       pureBlack = saved['pureBlack'] == true;
       animations = saved['animations'] != false;
       final savedUrl = saved['kernelManifestUrl']?.toString().trim() ?? '';
-      kernelManifestUrl = savedUrl.isEmpty ? kDefaultKernelManifestUrl : savedUrl;
+      kernelManifestUrl = savedUrl.isEmpty ? kDefaultKernelManifestUrl : migrateKernelManifestUrl(savedUrl);
       final savedMirror = saved['kernelMirrorId']?.toString() ?? 'auto';
       kernelMirrorId = kKernelMirrors.any((o) => o.value == savedMirror) ? savedMirror : 'auto';
       kernelMirrorCustom = saved['kernelMirrorCustom']?.toString() ?? '';
@@ -226,8 +242,8 @@ class TpStore extends ChangeNotifier {
           'activeProfileId': activeProfileId,
         };
         final tmp = File('${f.path}.tmp');
-        await tmp.writeAsString(const JsonEncoder.withIndent('  ').convert(data));
-        if (await f.exists()) await f.delete();
+        await tmp.writeAsString(const JsonEncoder.withIndent('  ').convert(data), flush: true);
+        // rename(2) 在 Android/Linux 上原子替换已存在的目标文件，无需先 delete。
         await tmp.rename(f.path);
       } catch (_) {}
     });
