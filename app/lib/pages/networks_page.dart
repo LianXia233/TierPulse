@@ -483,8 +483,8 @@ class _AddressSection extends StatelessWidget {
           subtitle: '用于探测公网地址与 NAT 类型（UDP）',
           icon: Icons.radar_rounded,
           values: readStringList(p, 'stunServers'),
-          suggestions: const ['stun.example.com:3478'],
-          hint: 'host:port',
+          hint: 'host:port（可省略端口，默认 3478）',
+          validate: (v) => _stunFormatError(v),
           emptyLabel: '使用内核内置默认列表',
           onChanged: (v) => store.updateActiveProfile((x) => writeStringList(x, 'stunServers', v)),
         ),
@@ -493,8 +493,8 @@ class _AddressSection extends StatelessWidget {
           subtitle: '在 UDP 受限网络中通过 TCP 探测公网映射',
           icon: Icons.radar_rounded,
           values: readStringList(p, 'tcpStunServers'),
-          suggestions: const ['tcp://stun.example.com:3478'],
-          hint: 'host:port',
+          hint: 'host:port（不要带 tcp:// 前缀）',
+          validate: (v) => _stunFormatError(v),
           emptyLabel: '未配置',
           onChanged: (v) => store.updateActiveProfile((x) => writeStringList(x, 'tcpStunServers', v)),
         ),
@@ -503,8 +503,8 @@ class _AddressSection extends StatelessWidget {
           subtitle: '用于 IPv6 下的公网地址探测',
           icon: Icons.radar_rounded,
           values: readStringList(p, 'stunServersV6'),
-          suggestions: const ['[2001:db8::1]:3478'],
-          hint: '[ipv6]:port',
+          hint: '[ipv6]:port（不要带协议前缀）',
+          validate: (v) => _stunFormatError(v),
           emptyLabel: '未配置',
           onChanged: (v) => store.updateActiveProfile((x) => writeStringList(x, 'stunServersV6', v)),
         ),
@@ -559,7 +559,7 @@ Future<String?> _askServerUri(BuildContext context, {required String title, requ
       }
       if (scheme == 'derp') {
         if (rest.contains('/')) return 'derp 地址不支持路径，只填 host:port';
-        if (!RegExp(r'^.+(:\d{1,5})?$').hasMatch(rest)) return 'derp 地址格式应为 host:port';
+        if (!RegExp(r'^.+(\d{1,5})?$').hasMatch(rest)) return 'derp 地址格式应为 host:port';
         return null;
       }
       String authority = rest;
@@ -840,8 +840,8 @@ class _FlagsSection extends StatelessWidget {
         TpSwitchTile(title: '禁用 KCP 入站', subtitle: 'disable_kcp_input：拒绝来自对端的 KCP 代理流量', value: fb('disableKcpInput'), onChanged: (v) => _set('disableKcpInput', v)),
         TpSwitchTile(title: '禁止 KCP 中继转发', subtitle: 'disable_relay_kcp：不转发 KCP 代理流量给其他节点', value: fb('disableRelayKcp'), onChanged: (v) => _set('disableRelayKcp', v)),
         TpSwitchTile(title: 'QUIC 代理', subtitle: 'enable_quic_proxy：用 QUIC 承载 TCP 流，弱网高丢包下更稳', value: fb('enableQuicProxy'), onChanged: (v) => _set('enableQuicProxy', v)),
-        TpSwitchTile(title: '禁用 QUIC 入站', subtitle: 'disable_quic_input', value: fb('disableQuicInput'), onChanged: (v) => _set('disableQuicInput', v)),
-        TpSwitchTile(title: '禁止 QUIC 中继转发', subtitle: 'disable_relay_quic', value: fb('disableRelayQuic'), onChanged: (v) => _set('disableRelayQuic', v)),
+        TpSwitchTile(title: '禁用 QUIC 入站', subtitle: 'disable_quic_input：拒绝来自对端的 QUIC 代理流量', value: fb('disableQuicInput'), onChanged: (v) => _set('disableQuicInput', v)),
+        TpSwitchTile(title: '禁止 QUIC 中继转发', subtitle: 'disable_relay_quic：不转发 QUIC 代理流量给其他节点', value: fb('disableRelayQuic'), onChanged: (v) => _set('disableRelayQuic', v)),
         TpSwitchTile(title: '跨外网中继启用 KCP', subtitle: 'enable_relay_foreign_network_kcp', value: fb('enableRelayForeignNetworkKcp'), onChanged: (v) => _set('enableRelayForeignNetworkKcp', v)),
         TpSwitchTile(title: '跨外网中继启用 QUIC', subtitle: 'enable_relay_foreign_network_quic', value: fb('enableRelayForeignNetworkQuic'), onChanged: (v) => _set('enableRelayForeignNetworkQuic', v)),
         TpSwitchTile(title: '代理流量走系统转发', subtitle: 'proxy_forward_by_system：让操作系统内核转发代理流量（性能更好，需要系统支持）', value: fb('proxyForwardBySystem'), onChanged: (v) => _set('proxyForwardBySystem', v)),
@@ -1033,4 +1033,31 @@ class _ResultBullets extends StatelessWidget {
       ),
     );
   }
+}
+
+String? _stunFormatError(String value) {
+  final v = value.trim();
+  if (v.isEmpty) return '请输入 STUN 服务器地址';
+  if (v.contains(RegExp(r'\s')) || v.contains('/') || v.contains('@')) {
+    return '格式应为 host:port（不要带 tcp:// 前缀）';
+  }
+  if (v.startsWith('txt:')) {
+    final domain = v.substring(4);
+    return domain.isEmpty || domain.contains(':') ? 'txt: 后应填写域名' : null;
+  }
+  if (v.startsWith('[')) {
+    final close = v.indexOf(']');
+    if (close < 0) return 'IPv6 地址缺少 ]';
+    final after = v.substring(close + 1);
+    if (after.isEmpty) return null;
+    if (!after.startsWith(':')) return '端口格式无效';
+    final port = int.tryParse(after.substring(1));
+    return (port != null && port >= 1 && port <= 65535) ? null : '端口需在 1–65535 之间';
+  }
+  final idx = v.lastIndexOf(':');
+  if (idx < 0) return null; // 缺省端口 3478
+  final host = v.substring(0, idx);
+  final port = int.tryParse(v.substring(idx + 1));
+  if (host.isEmpty || host.contains(':')) return 'IPv6 地址请写成 [地址]:端口';
+  return (port != null && port >= 1 && port <= 65535) ? null : '端口需在 1–65535 之间';
 }
