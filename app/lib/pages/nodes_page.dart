@@ -451,13 +451,34 @@ class _LocalNodeCard extends StatelessWidget {
   }
 }
 
-/// 公共服务器（PublicServer 开头或中继节点）承担打洞与中继，不是终端设备节点。
-bool _isRelayServerPeer(Map<String, dynamic> p) {
-  final h = (p['hostname']?.toString() ?? '').toLowerCase().replaceAll(' ', '');
-  return h.contains('publicserver') ||
-      h.contains('workerrelay') ||
-      h.contains('public_relay') ||
-      h.contains('public-relay');
+/// 从配置的公共服务器 URI 提取主机名集合（用于匹配中继/打洞服务器连接）。
+Set<String> _serverHostsFromProfile(Map<String, dynamic> profile) {
+  final out = <String>{};
+  for (final raw in (profile['publicServerUrls'] as List?) ?? const []) {
+    final s = raw.toString().trim();
+    if (s.isEmpty) continue;
+    final u = Uri.tryParse(s.contains('://') ? s : 'tcp://$s');
+    if (u != null && u.host.isNotEmpty) out.add(u.host.toLowerCase());
+  }
+  return out;
+}
+
+/// PublicServer 承担打洞与中继，不是终端设备。
+/// 通过配置的公共服务器主机连接匹配，或无虚拟 IPv4（纯中继角色）识别，不依赖主机名子串。
+bool _isRelayServerPeer(Map<String, dynamic> p, [Set<String> serverHosts = const {}]) {
+  if (serverHosts.isNotEmpty) {
+    for (final c in (p['conns'] as List?) ?? const []) {
+      if (c is! Map) continue;
+      for (final k in const ['remoteAddr', 'resolvedRemoteAddr', 'localAddr']) {
+        final addr = c[k]?.toString() ?? '';
+        if (addr.isEmpty) continue;
+        final u = Uri.tryParse(addr.contains('://') ? addr : 'tcp://$addr');
+        if (u != null && serverHosts.contains(u.host.toLowerCase())) return true;
+      }
+    }
+  }
+  final v4 = p['virtualIpv4']?.toString().trim() ?? '';
+  return v4.isEmpty;
 }
 
 void _copyPeerIp(BuildContext context, Map<String, dynamic> peer) {
@@ -605,6 +626,7 @@ class _PeersTab extends StatelessWidget {
         ((b['latencyMs'] as num?) ?? 99999),
       );
     });
+    final serverHosts = _serverHostsFromProfile(store.activeProfile);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -622,9 +644,9 @@ class _PeersTab extends StatelessWidget {
             const SizedBox(width: 6),
             Text(
               [
-                '${list.where((e) => !_isRelayServerPeer(e)).length} 台设备',
-                if (list.any(_isRelayServerPeer))
-                  '${list.where(_isRelayServerPeer).length} 个中继服务器',
+                '${list.where((e) => !_isRelayServerPeer(e, serverHosts)).length} 台设备',
+                if (list.any((e) => _isRelayServerPeer(e, serverHosts)))
+                  '${list.where((e) => _isRelayServerPeer(e, serverHosts)).length} 个中继服务器',
               ].join(' · '),
               style: context.text.bodySmall?.copyWith(
                 fontSize: 12,
@@ -646,7 +668,7 @@ class _PeersTab extends StatelessWidget {
         for (final p in list)
           Padding(
             padding: const EdgeInsets.only(bottom: 10),
-            child: _PeerCard(peer: p),
+            child: _PeerCard(peer: p, serverHosts: serverHosts),
           ),
       ],
     );
@@ -760,7 +782,8 @@ class _TopologyStarCardState extends State<_TopologyStarCard>
               const SizedBox(width: 8),
               Builder(
                 builder: (context) {
-                  final serverCount = peers.where(_isRelayServerPeer).length;
+                  final serverHosts = _serverHostsFromProfile(widget.store.activeProfile);
+                  final serverCount = peers.where((e) => _isRelayServerPeer(e, serverHosts)).length;
                   final deviceCount = peers.length - serverCount;
                   final label = serverCount > 0
                       ? (deviceCount > 0
@@ -815,6 +838,7 @@ class _TopologyStarCardState extends State<_TopologyStarCard>
                 width: w,
                 height: 330,
                 localPeerId: localPeerId,
+                serverHosts: _serverHostsFromProfile(widget.store.activeProfile),
               );
               // 简单拓扑使用紧凑高度，避免画布上下留出大片空白
               final double h;
@@ -832,6 +856,7 @@ class _TopologyStarCardState extends State<_TopologyStarCard>
                 width: w,
                 height: h,
                 localPeerId: localPeerId,
+                serverHosts: _serverHostsFromProfile(widget.store.activeProfile),
               );
               final center = layout.center;
               final localIp =
@@ -1185,6 +1210,7 @@ class _TopoLayout {
     required double width,
     required double height,
     required String localPeerId,
+    Set<String> serverHosts = const {},
   }) {
     final center = Offset(width / 2, height * 0.5);
     final shown = peers.take(8).toList();
@@ -1228,7 +1254,7 @@ class _TopoLayout {
     // 若内核快照没有给出下一跳（例如经公共中继服务器转发），将未直连的中继节点挂到唯一的中继服务器下。
     final serverIdxs = <int>[
       for (var i = 0; i < n; i++)
-        if (_isRelayServerPeer(shown[i])) i,
+        if (_isRelayServerPeer(shown[i], serverHosts)) i,
     ];
     if (serverIdxs.length == 1) {
       final srv = serverIdxs.first;
@@ -1364,7 +1390,7 @@ class _TopoLayout {
           p['direct'] == true ||
           p['relation'] == 'direct' ||
           (cost != null && cost <= 1);
-      final isServer = _isRelayServerPeer(p);
+      final isServer = _isRelayServerPeer(p, serverHosts);
       final relayed = parent != null || !direct || isServer;
       nodes.add(
         _TopoNode(
@@ -1630,7 +1656,7 @@ class _StarPeerNode extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   if (ip.isNotEmpty) _IpCopyBar(ip: ip),
-                  _PeerCard(peer: p),
+                  _PeerCard(peer: p, isServer: isServer),
                 ],
               ),
             ),
@@ -1811,8 +1837,10 @@ class _StarPainter extends CustomPainter {
 }
 
 class _PeerCard extends StatefulWidget {
-  const _PeerCard({required this.peer});
+  const _PeerCard({required this.peer, this.serverHosts = const {}, this.isServer});
   final Map<String, dynamic> peer;
+  final Set<String> serverHosts;
+  final bool? isServer;
 
   @override
   State<_PeerCard> createState() => _PeerCardState();
@@ -1826,7 +1854,7 @@ class _PeerCardState extends State<_PeerCard> {
     final pm = context.pm;
     final p = widget.peer;
     final direct = p['direct'] == true || p['relation'] == 'direct';
-    final isServer = _isRelayServerPeer(p);
+    final isServer = widget.isServer ?? _isRelayServerPeer(p, widget.serverHosts);
     final relColor = direct && !isServer ? pm.ok : const Color(0xFFE08A1E);
     final conns = ((p['conns'] as List?) ?? const [])
         .map((e) => Map<String, dynamic>.from(e as Map))
