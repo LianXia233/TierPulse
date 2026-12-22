@@ -70,6 +70,11 @@ class TierpulseVpnService : VpnService() {
     private var pendingRoutes: List<String>? = null
     private var pendingRouteTicks: Int = 0
     private val pendingOldFds = java.util.concurrent.CopyOnWriteArrayList<ParcelFileDescriptor>()
+    private val lifecycleLock = Object()
+    private val teardownLock = Any()
+    @Volatile private var stopRequested = false
+    @Volatile private var startGeneration = 0L
+    @Volatile private var destroyed = false
 
     override fun onCreate() {
         super.onCreate()
@@ -88,6 +93,14 @@ class TierpulseVpnService : VpnService() {
         }
         when (intent?.action) {
             ACTION_STOP -> {
+                // 立即置位取消标志并唤醒等待中的 doStart，同时把原生状态切为 stopped，
+                // 不再让排队的 cleanup 独自承担取消职责（否则会等 doStart 跑满超时）。
+                requestStop()
+                VpnRuntime.set(
+                    state = "stopped", clearError = true, instanceName = null,
+                    ipv4 = "", ipv6 = "", tunFd = -1, routeCount = 0,
+                    dnsEnabled = false, startedAt = 0, infoJson = "",
+                )
                 exec.execute { cleanup("stopped", null) }
                 return START_NOT_STICKY
             }
@@ -102,11 +115,16 @@ class TierpulseVpnService : VpnService() {
                 }
                 // 必须在 5 秒内进入前台
                 startForegroundCompat("正在启动 EasyTier 内核…")
+                val gen = synchronized(lifecycleLock) {
+                    stopRequested = false
+                    startGeneration += 1
+                    startGeneration
+                }
                 VpnRuntime.set(
                     state = "starting", clearError = true, instanceName = name,
                     ipv4 = "", ipv6 = "", tunFd = -1, routeCount = 0, startedAt = 0, infoJson = "",
                 )
-                exec.execute { doStart(toml, name, parseSpec(specJson)) }
+                exec.execute { doStart(toml, name, parseSpec(specJson), gen) }
                 return START_NOT_STICKY
             }
             else -> {
@@ -147,7 +165,30 @@ class TierpulseVpnService : VpnService() {
         }
     }
 
-    private fun doStart(toml: String, name: String, spec: RouteSpec) {
+    private fun requestStop() {
+        synchronized(lifecycleLock) {
+            stopRequested = true
+            startGeneration += 1
+            isActive = false
+            lifecycleLock.notifyAll()
+        }
+    }
+
+    private fun isStartCancelled(gen: Long): Boolean =
+        stopRequested || gen != startGeneration || destroyed
+
+    private fun waitForIp(gen: Long, millis: Long) {
+        synchronized(lifecycleLock) {
+            if (!isStartCancelled(gen)) {
+                try { lifecycleLock.wait(millis) } catch (_: InterruptedException) { /* 循环顶重新检查取消位 */ }
+            }
+        }
+    }
+
+    private fun doStart(toml: String, name: String, spec: RouteSpec, gen: Long) {
+        // 若 ACTION_STOP 的 cleanup 已先于本任务在 executor 上执行完，必须立刻退出，
+        // 避免重新写入 currentInstance 或启动一个无人回收的内核实例。
+        if (isStartCancelled(gen)) return
         currentInstance = name
         currentSpec = spec
         currentRoutes = emptyList()
@@ -165,8 +206,7 @@ class TierpulseVpnService : VpnService() {
             var info: ParsedInfo? = null
             var lastJson: String? = null
             while (System.currentTimeMillis() < deadline) {
-                val state = VpnRuntime.state
-                if (state != "starting") return // 已被停止
+                if (isStartCancelled(gen)) return
                 val json = try {
                     EasyTierJNI.collectNetworkInfos(8)
                 } catch (t: Throwable) {
@@ -176,8 +216,9 @@ class TierpulseVpnService : VpnService() {
                 if (!json.isNullOrBlank()) lastJson = json
                 info = parseInfo(json, name)
                 if (info != null && info.ipv4.isNotEmpty()) break
-                Thread.sleep(250)
+                waitForIp(gen, 250)
             }
+            if (isStartCancelled(gen)) return
             val ready = info
             if (ready == null || ready.ipv4.isEmpty()) {
                 throw IllegalStateException("等待虚拟 IP 超时：内核未在 15 秒内就绪")
@@ -188,19 +229,33 @@ class TierpulseVpnService : VpnService() {
             val routes = computeRoutes(ready, spec)
             establishAndAttach(name, ready, routes, null)
             currentRoutes = routes
-            VpnRuntime.set(
-                state = "running", clearError = true, instanceName = name,
-                ipv4 = ready.ipv4, ipv6 = ready.ipv6, mtu = spec.mtu,
-                tunFd = vpnInterface?.fd ?: -1, routeCount = routes.size,
-                dnsEnabled = spec.magicDns, startedAt = System.currentTimeMillis(),
-                kernelVersion = ready.kernelVersion, infoJson = lastJson ?: "",
-            )
-            isActive = true
+            // 在 lifecycleLock 内与 requestStop/onDestroy 串行化“已连接”状态的发布，
+            // 确保停止之后绝不会把状态改回 running。
+            val published = synchronized(lifecycleLock) {
+                if (isStartCancelled(gen)) {
+                    false
+                } else {
+                    VpnRuntime.set(
+                        state = "running", clearError = true, instanceName = name,
+                        ipv4 = ready.ipv4, ipv6 = ready.ipv6, mtu = spec.mtu,
+                        tunFd = vpnInterface?.fd ?: -1, routeCount = routes.size,
+                        dnsEnabled = spec.magicDns, startedAt = System.currentTimeMillis(),
+                        kernelVersion = ready.kernelVersion, infoJson = lastJson ?: "",
+                    )
+                    isActive = true
+                    true
+                }
+            }
+            if (!published) return // 已建立的 TUN 与实例由排队的 cleanup 立即回收
             updateNotification("已连接 · ${ready.ipv4.substringBefore('/')}")
             Log.i(TAG, "VPN 已建立: ipv4=${ready.ipv4}, ipv6=${ready.ipv6}, routes=${routes.size}, fd=${vpnInterface?.fd}")
             monitorFuture?.cancel(false)
             monitorFuture = executor?.scheduleWithFixedDelay(::monitorTick, 2500, 2500, TimeUnit.MILLISECONDS)
         } catch (t: Throwable) {
+            if (isStartCancelled(gen)) {
+                Log.i(TAG, "VPN 启动已取消")
+                return
+            }
             val msg = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
             Log.e(TAG, "启动 VPN 失败: $msg", t)
             cleanup("error", msg)
@@ -336,6 +391,12 @@ class TierpulseVpnService : VpnService() {
             throw t
         }
         vpnInterface = newPfd
+        if (stopRequested || destroyed) {
+            // 若建立 TUN 期间收到停止/销毁，不再把接口留给后续任务，立即释放新 fd。
+            runCatching { newPfd.close() }
+            if (vpnInterface === newPfd) vpnInterface = null
+            return
+        }
         if (old != null && old !== newPfd) {
             // setTunFd 只是把新 fd 投递进内核队列，替换是异步完成的。
             // 立刻关闭旧 fd 会让内核读到 EBADF 并可能丢弃共享虚拟网卡上的隧道，
@@ -349,35 +410,50 @@ class TierpulseVpnService : VpnService() {
         Log.d(TAG, "TUN 已附加: fd=${newPfd.fd}, routes=$added")
     }
 
+    private fun closeResourcesAndDeleteInstance() {
+        synchronized(teardownLock) {
+            monitorFuture?.cancel(false)
+            monitorFuture = null
+            isActive = false
+            val name = currentInstance
+            currentInstance = null
+            if (name != null) {
+                try {
+                    EasyTierJNI.deleteNetworkInstance(name)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "停止实例失败: ${t.message}")
+                }
+            }
+            val pfd = vpnInterface
+            vpnInterface = null
+            if (pfd != null) {
+                runCatching { pfd.close() }
+            }
+            for (old in pendingOldFds) {
+                runCatching { old.close() }
+            }
+            pendingOldFds.clear()
+            currentRoutes = emptyList()
+            currentInfo = null
+            pendingRoutes = null
+            pendingRouteTicks = 0
+        }
+    }
+
     private fun cleanup(finalState: String, finalError: String?) {
-        monitorFuture?.cancel(false)
-        monitorFuture = null
         val wasActive = isActive
-        isActive = false
-        val name = currentInstance
-        if (name != null) {
-            try {
-                EasyTierJNI.deleteNetworkInstance(name)
-            } catch (t: Throwable) {
-                Log.w(TAG, "停止实例失败: ${t.message}")
+        closeResourcesAndDeleteInstance()
+        val pair = synchronized(lifecycleLock) {
+            if (destroyed) return
+            // 若清理与用户停止并发，优先呈现 stopped 而非过时的 error。
+            if (stopRequested && finalState == "error") {
+                "stopped" to null
+            } else {
+                finalState to finalError
             }
         }
-        val pfd = vpnInterface
-        vpnInterface = null
-        if (pfd != null) {
-            runCatching { pfd.close() }
-        }
-        for (old in pendingOldFds) {
-            runCatching { old.close() }
-        }
-        pendingOldFds.clear()
-        currentInstance = null
-        currentRoutes = emptyList()
-        currentInfo = null
-        pendingRoutes = null
-        pendingRouteTicks = 0
         VpnRuntime.set(
-            state = finalState, error = finalError, instanceName = null,
+            state = pair.first, error = pair.second, clearError = pair.second == null, instanceName = null,
             ipv4 = "", ipv6 = "", tunFd = -1, routeCount = 0,
             dnsEnabled = false, startedAt = 0, infoJson = "",
         )
@@ -390,33 +466,50 @@ class TierpulseVpnService : VpnService() {
             }
         } catch (_: Throwable) {
         }
-        if (wasActive || finalState != "stopped" || finalError != null) {
-            Log.i(TAG, "VPN 已清理: state=$finalState, error=$finalError")
+        if (wasActive || pair.first != "stopped" || pair.second != null) {
+            Log.i(TAG, "VPN 已清理: state=${pair.first}, error=${pair.second}")
         }
-        stopSelf()
+        if (!destroyed) stopSelf()
     }
 
     override fun onRevoke() {
         Log.w(TAG, "VPN 授权被撤销")
+        requestStop()
         executor?.execute { cleanup("stopped", "VPN 授权已被系统或其它 VPN 应用撤销") }
         super.onRevoke()
     }
 
     override fun onDestroy() {
+        // 与 doStart 使用同一把锁同步取消与状态发布，避免主线程 shutdownNow 中断 sleep 后被 catch 写成 error。
+        requestStop()
         monitorFuture?.cancel(false)
-        val name = currentInstance
-        if (isActive || name != null) {
-            isActive = false
-            if (name != null) runCatching { EasyTierJNI.deleteNetworkInstance(name) }
-            runCatching { vpnInterface?.close() }
-            vpnInterface = null
+        monitorFuture = null
+        val exec = executor
+        if (exec != null && !exec.isShutdown) {
+            val latch = java.util.concurrent.CountDownLatch(1)
+            try {
+                exec.execute {
+                    try {
+                        closeResourcesAndDeleteInstance()
+                    } finally {
+                        latch.countDown()
+                    }
+                }
+                latch.await(1500, TimeUnit.MILLISECONDS)
+            } catch (_: Throwable) {
+            }
+        }
+        closeResourcesAndDeleteInstance()
+        synchronized(lifecycleLock) {
+            destroyed = true
             VpnRuntime.set(
                 state = "stopped", clearError = true, instanceName = null,
                 ipv4 = "", ipv6 = "", tunFd = -1, routeCount = 0,
                 dnsEnabled = false, startedAt = 0, infoJson = "",
             )
         }
-        executor?.shutdownNow()
+        exec?.shutdown()
+        if (exec != null) exec.shutdownNow()
         executor = null
         super.onDestroy()
     }
@@ -578,15 +671,8 @@ class TierpulseVpnService : VpnService() {
             val root = JSONObject(json)
             val map = root.optJSONObject("map")
             val info: JSONObject? = if (map != null) {
-                var selected = map.optJSONObject(instanceName)
-                if (selected == null) {
-                    val keys = map.keys()
-                    while (keys.hasNext()) {
-                        val candidate = map.optJSONObject(keys.next())
-                        if (candidate != null) { selected = candidate; break }
-                    }
-                }
-                selected
+                // 只取本实例的条目：map 里可能残留其它未删除实例，回退取第一项会把别人的 IP/路由挂到本机 TUN。
+                map.optJSONObject(instanceName)
             } else if (root.has("my_node_info")) {
                 root
             } else {
