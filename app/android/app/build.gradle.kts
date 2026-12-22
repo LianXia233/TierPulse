@@ -15,6 +15,11 @@ val releaseKeyPassword = signingParam("TIERPULSE_KEY_PASSWORD")
 val hasReleaseKeystore = releaseKeystorePath != null && file(releaseKeystorePath).exists() &&
     releaseStorePassword != null && releaseKeyAlias != null && releaseKeyPassword != null
 
+// CI 标记强制签名时拒绝任何 debug 回退，确保发布包不会换成临时签名导致无法覆盖升级。
+if (signingParam("TIERPULSE_REQUIRE_RELEASE_SIGNING") == "true" && !hasReleaseKeystore) {
+    throw GradleException("TIERPULSE_REQUIRE_RELEASE_SIGNING=true，但 Release 密钥库文件不存在或密码/别名不完整，拒绝回退 debug 签名")
+}
+
 android {
     namespace = "com.tierpulse.tierpulse"
     compileSdk = flutter.compileSdkVersion

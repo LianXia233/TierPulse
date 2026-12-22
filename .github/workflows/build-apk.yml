@@ -135,16 +135,32 @@ jobs:
       - name: Restore persistent release signing keystore
         env:
           TIERPULSE_KEYSTORE_BASE64: ${{ secrets.TIERPULSE_KEYSTORE_BASE64 }}
+          TIERPULSE_KEYSTORE_PASSWORD: ${{ secrets.TIERPULSE_KEYSTORE_PASSWORD }}
+          TIERPULSE_KEY_ALIAS: ${{ secrets.TIERPULSE_KEY_ALIAS }}
+          TIERPULSE_KEY_PASSWORD: ${{ secrets.TIERPULSE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          if [ -n "${TIERPULSE_KEYSTORE_BASE64:-}" ]; then
+          required=(TIERPULSE_KEYSTORE_BASE64 TIERPULSE_KEYSTORE_PASSWORD TIERPULSE_KEY_ALIAS TIERPULSE_KEY_PASSWORD)
+          count=0
+          for k in "${required[@]}"; do
+            if [ -n "${!k:-}" ]; then count=$((count + 1)); fi
+          done
+          if [ "$count" -gt 0 ] && [ "$count" -lt 4 ]; then
+            echo "::error::Release 签名 Secrets 只配置了 $count/4 个，必须同时配置 ${required[*]} 或全部留空，禁止静默回退 debug 签名"
+            exit 1
+          fi
+          if [ "$count" -eq 4 ]; then
             echo "$TIERPULSE_KEYSTORE_BASE64" | base64 --decode > "$HOME/tierpulse-release.jks"
+            # 构建前先验证密钥库密码与别名有效，避免编译结束后才发现签名参数错误
+            keytool -list -keystore "$HOME/tierpulse-release.jks" \
+              -storepass "$TIERPULSE_KEYSTORE_PASSWORD" -alias "$TIERPULSE_KEY_ALIAS" > /dev/null
             echo "TIERPULSE_KEYSTORE_FILE=$HOME/tierpulse-release.jks" >> "$GITHUB_ENV"
+            echo "TIERPULSE_REQUIRE_RELEASE_SIGNING=true" >> "$GITHUB_ENV"
           elif [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
-            echo "::error::发布 v* 标签前必须配置 TIERPULSE_KEYSTORE_BASE64 等 Release 签名 Secrets，避免发布不可覆盖升级的 APK"
+            echo "::error::发布 v* 标签前必须完整配置 ${required[*]} 四个签名 Secrets，禁止发布 debug 签名包"
             exit 1
           else
-            echo "::warning::未配置 TIERPULSE_KEYSTORE_BASE64，本测试构建将使用临时 debug 签名"
+            echo "::warning::未配置签名 Secrets，本测试构建将使用临时 debug 签名"
           fi
 
       - name: Build release APK (arm64-v8a)
