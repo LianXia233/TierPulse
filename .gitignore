@@ -27,3 +27,8 @@ __pycache__/
 # 原生动态库由构建脚本生成（tools/build-kernel.sh / tools/build-core.sh），不入库
 /app/android/app/src/main/jniLibs/
 /third_party/NetPulse/
+
+# 签名密钥库与本地签名配置（严禁入库）
+*.jks
+*.keystore
+keystore.properties

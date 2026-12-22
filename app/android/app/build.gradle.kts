@@ -4,6 +4,17 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+// 持久 Release 签名参数从环境变量（CI Secrets 注入）或 Gradle 属性读取，绝不入库。
+fun signingParam(name: String): String? =
+    (System.getenv(name) ?: (project.findProperty(name) as? String))?.takeIf { it.isNotBlank() }
+
+val releaseKeystorePath = signingParam("TIERPULSE_KEYSTORE_FILE")
+val releaseStorePassword = signingParam("TIERPULSE_KEYSTORE_PASSWORD")
+val releaseKeyAlias = signingParam("TIERPULSE_KEY_ALIAS")
+val releaseKeyPassword = signingParam("TIERPULSE_KEY_PASSWORD")
+val hasReleaseKeystore = releaseKeystorePath != null && file(releaseKeystorePath).exists() &&
+    releaseStorePassword != null && releaseKeyAlias != null && releaseKeyPassword != null
+
 android {
     namespace = "com.tierpulse.tierpulse"
     compileSdk = flutter.compileSdkVersion
@@ -39,9 +50,25 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            create("tierpulseRelease") {
+                storeFile = file(releaseKeystorePath!!)
+                storePassword = releaseStorePassword!!
+                keyAlias = releaseKeyAlias!!
+                keyPassword = releaseKeyPassword!!
+            }
+        }
+    }
+
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (hasReleaseKeystore) {
+                signingConfigs.getByName("tierpulseRelease")
+            } else {
+                logger.warn("WARNING: 未配置持久 Release 签名参数，回退 debug 签名（跨 CI 构建不可覆盖升级）")
+                signingConfigs.getByName("debug")
+            }
             isMinifyEnabled = false
             isShrinkResources = false
         }
