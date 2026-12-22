@@ -60,10 +60,9 @@ build_one() {
   export "CXX_${target//-/_}=$TOOLCHAIN/bin/${prefix}${API}-clang++"
   export "AR_${target//-/_}=$TOOLCHAIN/bin/llvm-ar"
   export "CARGO_TARGET_${env_name}_LINKER=$TOOLCHAIN/bin/${prefix}${API}-clang"
-  # bindgen 读取的是带连字符的目标三元组变量名（部分版本也会读下划线形式）；
-  # 同时提供通用变量作为兜底，避免 CI 上加载系统 libclang 时找不到 NDK sysroot 的 stdint.h/bits 头文件。
+  # 通用变量 + 下划线形式目标变量一起设置：避免 CI 上加载系统 libclang 时
+  # bindgen 找不到 NDK sysroot 的 stdint.h / bits 头文件。
   export BINDGEN_EXTRA_CLANG_ARGS="--sysroot=$TOOLCHAIN/sysroot"
-  export "BINDGEN_EXTRA_CLANG_ARGS_${target}=--sysroot=$TOOLCHAIN/sysroot"
   export "BINDGEN_EXTRA_CLANG_ARGS_${target//-/_}=--sysroot=$TOOLCHAIN/sysroot"
   export "KCP_SYS_EXTRA_HEADER_PATH=$TOOLCHAIN/lib/clang/18/include:$TOOLCHAIN/sysroot/usr/include"
 
