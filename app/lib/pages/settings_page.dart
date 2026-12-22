@@ -63,7 +63,7 @@ class _SettingsPageState extends State<SettingsPage> {
     final repo = await showTpInputDialog(
       context: context,
       title: '更换 GitHub 仓库',
-      message: '填写发布 TierPulse 内核的仓库（owner/repo）。更新清单地址会自动设为该仓库最新 Release 的 kernel-manifest.json。',
+      message: '填写发布 TierPulse 内核的仓库（owner/repo）。更新清单地址会自动设为该仓库 kernel-latest 标签下的 kernel-manifest.json。',
       initial: cur.isEmpty ? kDefaultGithubRepo : cur,
       hint: 'owner/repo',
       confirmLabel: '保存',
@@ -320,16 +320,16 @@ class _SettingsPageState extends State<SettingsPage> {
                       ),
                     ),
                     const SizedBox(height: 6),
-                    const TpSubhead('内核更新源', subtitle: '已预设 GitHub Releases 地址，默认自动读取最新版本内核清单', icon: Icons.cloud_download_outlined),
+                    const TpSubhead('内核更新源', subtitle: '默认读取 GitHub 固定内核标签（kernel-latest）的清单，不受 App 安装包 Release 影响', icon: Icons.cloud_download_outlined),
                     TpFieldBlock(
                       label: '更新源类型',
                       subtitle: store.kernelUsesGithubPreset
-                          ? '自动读取 ${store.kernelGithubRepo} 最新 Release 中的 kernel-manifest.json，发布新内核后无需改地址'
-                          : '指向自建 kernel-manifest.json 的地址（http / https / file:// 或本机绝对路径）',
+                          ? '自动读取 ${store.kernelGithubRepo} 固定标签 kernel-latest 中的 kernel-manifest.json，发布新内核后无需改地址'
+                          : '指向自建 kernel-manifest.json 的 https:// 地址（仅支持 HTTPS 直连拉取）',
                       child: TpChoiceChips<String>(
                         options: const [
-                          TpOption('github', 'GitHub Releases', '预设地址，跟随仓库最新 Release'),
-                          TpOption('custom', '自定义地址', '自建静态托管 / 局域网 / 本机文件'),
+                          TpOption('github', 'GitHub Releases', '固定内核标签，不随 App 发版变动'),
+                          TpOption('custom', '自定义地址', '自建 HTTPS 静态托管'),
                         ],
                         value: store.kernelUsesGithubPreset ? 'github' : 'custom',
                         onChanged: (v) {
@@ -359,7 +359,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                     children: [
                                       Text(store.kernelGithubRepo, style: context.text.titleSmall?.copyWith(fontSize: 14, fontWeight: FontWeight.w700)),
                                       const SizedBox(height: 2),
-                                      Text('GitHub Releases · latest · kernel-manifest.json', style: context.text.bodySmall?.copyWith(fontSize: 11.5, color: pm.muted)),
+                                      Text('GitHub Releases · kernel-latest · kernel-manifest.json', style: context.text.bodySmall?.copyWith(fontSize: 11.5, color: pm.muted)),
                                     ],
                                   ),
                                 ),
@@ -372,7 +372,7 @@ class _SettingsPageState extends State<SettingsPage> {
                             if (store.kernelGithubRepo == kDefaultGithubRepo)
                               Padding(
                                 padding: const EdgeInsets.only(top: 6),
-                                child: Text('预设仓库仅作占位；若提示 404，请更换为你实际发布 kernel-manifest.json 的仓库，或改用自定义地址。',
+                                child: Text('内核清单通过 HTTPS 直连固定标签（kernel-latest）拉取，不经过第三方镜像；下载二进制时可使用下方加速源加速。',
                                     style: context.text.bodySmall?.copyWith(fontSize: 11, color: pm.muted, height: 1.4)),
                               ),
                             const SizedBox(height: 10),
@@ -414,7 +414,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     const SizedBox(height: 6),
                     TpFieldBlock(
                       label: '下载加速源',
-                      subtitle: '仅对 GitHub 地址生效：按顺序尝试候选地址，加速源失败会自动回退直连；内核文件始终强制校验清单中的 SHA-256',
+                      subtitle: '仅用于加速内核二进制下载（对 GitHub 地址生效）：加速源失败会回退直连；清单始终 HTTPS 直连拉取，二进制强制按清单 SHA-256 校验',
                       child: TpChoiceChips<String>(
                         options: kKernelMirrors,
                         value: store.kernelMirrorId,
@@ -432,13 +432,13 @@ class _SettingsPageState extends State<SettingsPage> {
                       if (store.kernelMirrorCustom.trim().isNotEmpty && normalizeMirrorPrefix(store.kernelMirrorCustom).isEmpty)
                         Padding(
                           padding: const EdgeInsets.only(bottom: 10),
-                          child: TpNotice('前缀格式无效，仅支持 http:// 或 https:// 开头；当前将直接连接 GitHub。', icon: Icons.warning_amber_rounded, color: pm.warn),
+                          child: TpNotice('前缀格式无效，仅支持 https:// 开头；当前将直接连接 GitHub。', icon: Icons.warning_amber_rounded, color: pm.warn),
                         ),
                     ],
                     if (store.kernelUrlPreviewHosts.isNotEmpty)
                       Padding(
                         padding: const EdgeInsets.only(bottom: 10),
-                        child: TpInfoRow(label: '请求顺序', value: store.kernelUrlPreviewHosts.join(' → ')),
+                        child: TpInfoRow(label: '二进制下载顺序', value: store.kernelUrlPreviewHosts.join(' → ')),
                       ),
                     TpSwitchTile(
                       title: '自动检测内核更新',
