@@ -184,7 +184,7 @@ python3 tools/gen_icons.py   # 需要 Pillow
 
 ## 内核独立更新
 
-TierPulse 的内置内核版本为 EasyTier **2.7.1**。独立更新流程：
+TierPulse 的内置内核版本为 EasyTier **2.7.1+tp.1**。版本号的唯一来源是 [`tools/kernel-version.txt`](tools/kernel-version.txt)：APK 构建时由 Gradle 注入 `BuildConfig.BUNDLED_KERNEL_VERSION` 与 `--dart-define=TIERPULSE_BUNDLED_KERNEL_VERSION`，独立内核 Release 也读取同一文件，因此内置内核与独立内核的版本号始终一致；版本比较先比主版本数字段，主版本相同时再比 `+tp.N` 修订号，不会因为 `+tp.1` 后缀而把相同版本误判为有更新。独立更新流程：
 
 1. 使用 `tools/build-kernel.sh` 或 GitHub Actions `Build EasyTier Kernel` 构建新版 `libeasytier_android_jni.so`（未改动 JNI ABI）。
 2. 在 GitHub 仓库创建 Release，把 `libeasytier_android_jni.so` 与 `kernel-manifest.json`（格式见 [`kernel-manifest.example.json`](kernel-manifest.example.json) 与 [`docs/KERNEL_UPDATE.md`](docs/KERNEL_UPDATE.md)）作为 Release 附件上传。
@@ -192,7 +192,7 @@ TierPulse 的内置内核版本为 EasyTier **2.7.1**。独立更新流程：
 4. App 启动后**自动检测更新**（约 1.6 秒后静默检查，之后每 6 小时复查；失败只记入事件日志，不打扰使用）。发现兼容新版本时，仪表盘顶部显示「发现新内核 vX」提示条、设置页「内核管理」卡片徽标变为「新内核 vX」。
 5. **加速源可选**：自动（gh-proxy.com → gh-proxy 香港 hk.gh-proxy.com → 直连）、GitHub 直连、gh-proxy.com、gh-proxy.org、gh-proxy 香港、ghfast.top（备选）、自定义 `https://` 前缀。更新清单只通过 HTTPS 直连拉取（不经过第三方镜像包装），加速源仅作用于内核二进制下载并在失败时自动回退直连；二进制 `url` 只允许 `https://`，文件始终按 HTTPS 直连清单中的 SHA-256 强制校验。
 6. 点击「检查内核更新」/安装 → Rust 核心解析清单并判断 ABI、最低 App 版本与版本号新旧 → 下载到缓存目录 → Rust 校验 SHA-256、ELF 架构（aarch64）与必需 JNI 符号（`setTunFd`、`parseConfig`、`runNetworkInstance`、`collectNetworkInfos`、`callJsonRpc`、`getLastError` 等）→ Kotlin 安装到 `filesDir/kernel/<version>/libeasytier_android_jni.so` 并写 `active.json`。
-7. 重启 App 后 `KernelLoader` 优先加载 `filesDir` 中的独立内核（先尝试 `System.load(绝对路径)`；受 Android 10+ W^X 限制时，由 Rust 核心的 `KernelLoader.nativeMemfdFromFile` 通过 `memfd_create` 生成只读匿名内存文件，再 `System.load("/proc/self/fd/<fd>")`；仍失败则 `System.loadLibrary` 回退内置库）。加载失败会自动回退内置 2.7.1 并在「内核自检」显示 `loadError`。
+7. 重启 App 后 `KernelLoader` 优先加载 `filesDir` 中的独立内核（先尝试 `System.load(绝对路径)`；受 Android 10+ W^X 限制时，由 Rust 核心的 `KernelLoader.nativeMemfdFromFile` 通过 `memfd_create` 生成只读匿名内存文件，再 `System.load("/proc/self/fd/<fd>")`；仍失败则 `System.loadLibrary` 回退内置库）。加载失败会自动回退内置 2.7.1+tp.1 并在「内核自检」显示 `loadError`。
 8. 在「设置 → 内核管理」可一键「回退内置内核」。
 
 CI 发布的清单示例与生成逻辑见 `.github/workflows/build-kernel.yml`。
@@ -202,7 +202,7 @@ CI 发布的清单示例与生成逻辑见 `.github/workflows/build-kernel.yml`�
 ## 测试与验证
 
 - Rust 核心：`cd core && cargo test`（24 个单元测试：默认配置要求手动填写网络名称/密钥、归一化、校验、TOML 生成、遥测汇总、流量历史、清单解析、产物校验、FFI 往返、未知方法等）
-- Flutter：`cd app && flutter analyze && flutter test`（标签格式化、速率换算、工具标题、GitHub Releases 预设地址规范化、加速源前缀改写、候选地址顺序等 7 项）
+- Flutter：`cd app && flutter analyze && flutter test`（标签格式化、速率换算、工具标题、GitHub Releases 预设地址规范化、加速源前缀改写、候选地址顺序、内核版本规范化与下一修订号推断等）
 - 产物检查：`file` / `readelf` / `llvm-nm -D` 确认两个 `.so` 均为 `ELF 64-bit LSB shared object, ARM aarch64`，并确认导出 `Java_com_easytier_jni_EasyTierJNI_*` 与 `tp_call` / `tp_free` / `tp_abi_version`
 - APK：`unzip -l` 确认 `lib/arm64-v8a/libeasytier_android_jni.so` 与 `libtierpulse_core.so` 已打包，`apksigner verify --print-certs` 校验签名证书（配置 Release Secrets 后为持久 release 证书）
 

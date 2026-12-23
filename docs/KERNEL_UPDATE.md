@@ -88,11 +88,12 @@ stat -c%s build-cache/kernel/arm64-v8a/libeasytier_android_jni.so
 
 ## 4. 回退
 
-设置页「回退内置内核」会调用 `clearKernelUpdate` 删除 `active.json` 与独立版本目录，并提示重启；重启后将加载 APK 内置的 EasyTier 2.7.1。若新内核在加载阶段崩溃，`KernelLoader` 的兜底加载也会自动回退到内置内核（`loadError` 会记录首次失败原因）。
+设置页「回退内置内核」会调用 `clearKernelUpdate` 删除 `active.json` 与独立版本目录，并提示重启；重启后将加载 APK 内置的 EasyTier 内核（版本号见 `tools/kernel-version.txt`，当前 `2.7.1+tp.1`）。若新内核在加载阶段崩溃，`KernelLoader` 的兜底加载也会自动回退到内置内核（`loadError` 会记录首次失败原因）。
 
 ## 5. 常见问题
 
 - **提示「清单不兼容：内核 ABI …」**：清单的 `abi` 不是 `easytier-android-jni-v1`，或 `assets` 中没有 `arm64-v8a`。
-- **提示「已是最新版本」**：清单 `version` 不高于当前 `effectiveKernelVersion`（比较时会去掉前缀 `v`，并按数值段比较）。
+- **提示「已是最新版本」**：清单 `version` 不高于当前 `effectiveKernelVersion`。比较规则：忽略前导 `v` 与大小写；先逐段比较主版本数字（`2.7.2` 高于 `2.7.1+tp.99`），主版本相同时再比较 `+tp.N` 修订号（`+tp.10 > +tp.2 > +tp.1 > 无后缀`，`+tp.01` 与 `+tp.1` 视为相同）。
+- **内置内核版本与独立内核版本保持一致**：两者共用 `tools/kernel-version.txt`（APK 构建时由 Gradle 读取并注入 `BuildConfig.BUNDLED_KERNEL_VERSION`）。若修改了内置内核相关源码需要让 App 识别为新版本，请同步更新该文件（例如 `2.7.1+tp.2`），`Build EasyTier Kernel` 会自动发布对应的 `kernel-v*` 与 `kernel-latest` 清单；同版本号不会误报有更新。
 - **下载 403 / 404**：GitHub Release 附件需要仓库为公开，或把清单与内核放到可匿名访问的地址。
 - **SHA-256 不匹配**：重新计算并更新清单；不要绕过校验。

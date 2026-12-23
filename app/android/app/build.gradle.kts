@@ -20,10 +20,27 @@ if (signingParam("TIERPULSE_REQUIRE_RELEASE_SIGNING") == "true" && !hasReleaseKe
     throw GradleException("TIERPULSE_REQUIRE_RELEASE_SIGNING=true，但 Release 密钥库文件不存在或密码/别名不完整，拒绝回退 debug 签名")
 }
 
+// 内置内核版本与独立内核 Release（build-kernel.yml）共用同一版本文件，
+// 避免 APK 内置版本与清单版本号不一致导致 App 一直误报有内核更新。
+val bundledKernelVersionFile = rootProject.file("../../tools/kernel-version.txt")
+val bundledKernelVersion = bundledKernelVersionFile
+    .takeIf { it.isFile }
+    ?.readText()
+    ?.trim()
+    ?.takeIf { it.isNotEmpty() }
+    ?: throw GradleException("缺少内核版本文件 tools/kernel-version.txt（内置内核与独立内核必须使用同一版本号）")
+if (!Regex("^[A-Za-z0-9._+\\-]{1,48}$").matches(bundledKernelVersion)) {
+    throw GradleException("tools/kernel-version.txt 中的内核版本号格式无效：$bundledKernelVersion")
+}
+
 android {
     namespace = "com.tierpulse.tierpulse"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = "27.3.13750724"
+
+    buildFeatures {
+        buildConfig = true
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -36,6 +53,7 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        buildConfigField("String", "BUNDLED_KERNEL_VERSION", "\"$bundledKernelVersion\"")
         ndk {
             abiFilters += listOf("arm64-v8a")
         }

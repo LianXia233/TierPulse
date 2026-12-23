@@ -110,6 +110,24 @@ void main() {
     expect(kernelUrlCandidates(selfHosted, 'auto', ''), [selfHosted]);
   });
 
+  test('内核版本规范化、等价判断与下一修订号推断', () {
+    // 内置版本与独立内核清单版本完全一致时不得误报更新
+    expect(normalizeKernelVersion('2.7.1+tp.1'), '2.7.1+tp.1');
+    expect(normalizeKernelVersion('v2.7.1+TP.1'), '2.7.1+tp.1');
+    expect(isSameKernelVersion('2.7.1+tp.1', 'v2.7.1+TP.1'), isTrue);
+    expect(isSameKernelVersion('2.7.1', '2.7.1'), isTrue);
+    expect(isSameKernelVersion('2.7.1', '2.7.1+tp.1'), isFalse);
+    expect(isSameKernelVersion('', ''), isFalse);
+    // 生成清单模板时避免拼出 2.7.1+tp.1+tp.1
+    expect(suggestNextKernelVersion('2.7.1+tp.1'), '2.7.1+tp.2');
+    expect(suggestNextKernelVersion('v2.7.1+tp.9'), '2.7.1+tp.10');
+    expect(suggestNextKernelVersion('2.7.1'), '2.7.1+tp.1');
+    expect(suggestNextKernelVersion('2.7.1+custom'), '2.7.1+custom');
+    expect(suggestNextKernelVersion('未知'), '');
+    // 文档约定：默认内置版本与独立内核版本使用同一版本文件
+    expect(kInjectedBundledKernelVersion, isA<String>());
+  });
+
   testWidgets('输入弹窗能收到用户输入并校验', (tester) async {
     String? result;
     await tester.pumpWidget(MaterialApp(

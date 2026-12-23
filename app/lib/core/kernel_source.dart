@@ -159,3 +159,42 @@ List<String> kernelUrlCandidates(String url, String mirrorId, String customPrefi
   add(raw);
   return out;
 }
+
+/// 构建时通过 `--dart-define=TIERPULSE_BUNDLED_KERNEL_VERSION` 注入的内置内核版本
+/// （与 tools/kernel-version.txt 及独立内核清单版本保持同一真源）。
+const String kInjectedBundledKernelVersion = String.fromEnvironment(
+  'TIERPULSE_BUNDLED_KERNEL_VERSION',
+  defaultValue: '',
+);
+
+/// 规范化内核版本字符串用于等值比较：去空白、去前导 v、统一小写。
+String normalizeKernelVersion(String version) {
+  var s = version.trim();
+  if (s.isEmpty) return '';
+  if (s.startsWith('v') || s.startsWith('V')) s = s.substring(1);
+  return s.toLowerCase();
+}
+
+/// 两个版本标识是否等价（忽略前导 v、大小写与首尾空白）。
+bool isSameKernelVersion(String a, String b) {
+  final na = normalizeKernelVersion(a);
+  final nb = normalizeKernelVersion(b);
+  return na.isNotEmpty && na == nb;
+}
+
+/// 由当前内核版本推断下一个 TierPulse 修订版本号（如 2.7.1+tp.1 → 2.7.1+tp.2）。
+/// 用于「生成清单模板」：避免在已有 +tp.N 后继续拼接出 2.7.1+tp.1+tp.1。
+String suggestNextKernelVersion(String current) {
+  var s = current.trim();
+  if (s.isEmpty || s == '未知') return '';
+  if (s.startsWith('v') || s.startsWith('V')) s = s.substring(1);
+  final m = RegExp(r'^(.*?)\+tp\.(\d+)$', caseSensitive: false).firstMatch(s);
+  if (m != null) {
+    final base = m.group(1)!;
+    final n = int.tryParse(m.group(2)!) ?? 0;
+    return '$base+tp.${n + 1}';
+  }
+  // 已有其它 + 后缀时原样返回，避免拼出两个 + 号。
+  if (s.contains('+')) return s;
+  return '$s+tp.1';
+}

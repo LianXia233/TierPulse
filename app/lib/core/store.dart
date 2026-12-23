@@ -66,11 +66,20 @@ class TpStore extends ChangeNotifier {
   bool get busy => vpnStarting || vpnStopping;
   bool get vpnError => vpnState == 'error';
   String get vpnErrorMessage => vpnStatus['error']?.toString() ?? '';
+  /// APK 内置内核版本（Kotlin BuildConfig 注入，与 tools/kernel-version.txt 一致）。
+  String get bundledKernelVersion {
+    final v = kernelInfo['bundledVersion']?.toString().trim() ?? '';
+    if (v.isNotEmpty) return v;
+    return kInjectedBundledKernelVersion.isNotEmpty ? kInjectedBundledKernelVersion : '未知';
+  }
+
+  /// 当前实际运行的内核版本：使用独立内核时为 active.json 版本，否则为内置版本。
   String get effectiveKernelVersion {
     final usingUpdate = kernelInfo['usingUpdate'] == true;
-    return usingUpdate
-        ? (kernelInfo['version']?.toString() ?? '')
-        : (kernelInfo['version']?.toString() ?? kernelInfo['bundledVersion']?.toString() ?? '2.7.1');
+    final active = kernelInfo['version']?.toString().trim() ?? '';
+    if (usingUpdate) return active;
+    if (active.isNotEmpty) return active;
+    return bundledKernelVersion;
   }
 
   String get _stateFile => '${paths['filesDir'] ?? ''}/tierpulse_state.json';
@@ -86,7 +95,10 @@ class TpStore extends ChangeNotifier {
     final res = kernelCheckResult;
     if (res == null || res['compatible'] != true || res['isNewer'] != true) return false;
     final v = (res['manifest'] as Map?)?['version']?.toString() ?? '';
-    return v.isNotEmpty && v != effectiveKernelVersion;
+    if (v.isEmpty) return false;
+    // isNewer 已由 Rust 按完整版本号（主版本 + +tp.N 修订号）判定；
+    // 这里再用规范化等值比较排除“仅前导 v / 大小写不同”引起的误报。
+    return !isSameKernelVersion(v, effectiveKernelVersion);
   }
 
   String get kernelLatestVersion => (kernelCheckResult?['manifest'] as Map?)?['version']?.toString() ?? '';
@@ -670,9 +682,15 @@ class TpStore extends ChangeNotifier {
       if (!compatible) {
         kernelMessage = '清单不兼容：${res['reason'] ?? '未知原因'}';
       } else if (!newer) {
-        kernelMessage = '已是最新版本（$latest）';
+        final cur = effectiveKernelVersion;
+        kernelMessage = (latest.isNotEmpty && isSameKernelVersion(latest, cur))
+            ? '已是最新版本（当前与清单均为 v$latest）'
+            : '已是最新版本（当前 v$cur，清单 v$latest）';
+        if (silent) {
+          await addLog('info', '内核检查完成：当前 v$cur 已是最新（清单 v$latest）', source: 'kernel');
+        }
       } else {
-        kernelMessage = '发现新版本 $latest';
+        kernelMessage = '发现新版本 $latest（当前 v$effectiveKernelVersion）';
         if (silent) {
           await addLog('info', '自动检测到新内核 v$latest（当前 v$effectiveKernelVersion），可前往设置安装', source: 'kernel');
         }

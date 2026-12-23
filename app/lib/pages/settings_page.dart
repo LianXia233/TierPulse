@@ -100,12 +100,14 @@ class _SettingsPageState extends State<SettingsPage> {
 
   Future<void> _showManifestTemplate(TpStore store) async {
     final cur = store.effectiveKernelVersion;
+    final suggested = suggestNextKernelVersion(cur);
+    final fallback = store.bundledKernelVersion == '未知' ? '' : store.bundledKernelVersion;
     final version = await showTpInputDialog(
       context: context,
       title: '生成内核更新清单模板',
-      message: '填写即将发布的内核版本号（可带自定义后缀，例如 2.7.1+tp.1）。应用会用版本号比较判断是否有更新。',
-      initial: cur.isEmpty ? '2.7.1+tp.1' : '$cur+tp.1',
-      hint: '2.7.1+tp.1',
+      message: '填写即将发布的内核版本号（主版本相同则比较 +tp.N 修订号，例如 2.7.1+tp.2 比 2.7.1+tp.1 新）。',
+      initial: suggested.isNotEmpty ? suggested : fallback,
+      hint: '2.7.1+tp.2',
       confirmLabel: '生成模板',
       validate: (v) {
         if (v.isEmpty) return '请输入版本号';
@@ -149,6 +151,7 @@ class _SettingsPageState extends State<SettingsPage> {
     final compatible = checkRes?['compatible'] == true;
     final isNewer = checkRes?['isNewer'] == true;
     final version = manifest?['version']?.toString() ?? '';
+    final sameAsCurrent = isSameKernelVersion(version, store.effectiveKernelVersion);
     final msg = store.kernelMessage;
     final sha = manifest?['sha256']?.toString() ?? '';
 
@@ -279,7 +282,7 @@ class _SettingsPageState extends State<SettingsPage> {
                           ),
                           const SizedBox(height: 8),
                           TpInfoRow(label: '当前内核', value: store.effectiveKernelVersion),
-                          TpInfoRow(label: 'APK 内置版本', value: info['bundledVersion']?.toString() ?? '2.7.1'),
+                          TpInfoRow(label: 'APK 内置版本', value: store.bundledKernelVersion),
                           if ((info['path']?.toString() ?? '').isNotEmpty) TpInfoRow(label: '加载路径', value: info['path'].toString(), selectable: true),
                           if ((info['loadError']?.toString() ?? '').isNotEmpty) TpInfoRow(label: '加载错误', value: info['loadError'].toString(), valueColor: pm.warn),
                           if (pendingRestart) const Padding(padding: EdgeInsets.only(top: 4), child: TpNotice('内核文件已更新，重启 App 后生效。重启时会自动断开当前连接。', icon: Icons.restart_alt_rounded, color: Color(0xFF5E5CE6))),
@@ -524,7 +527,11 @@ class _SettingsPageState extends State<SettingsPage> {
                                       Text('清单版本 v$version', style: context.text.titleSmall?.copyWith(fontSize: 14, fontWeight: FontWeight.w700)),
                                       const SizedBox(height: 2),
                                       Text(
-                                        compatible ? (isNewer ? '兼容当前设备，可安装更新' : '已是最新版本，也可重新安装') : '不兼容：${checkRes['reason'] ?? '未知原因'}',
+                                        compatible
+                                            ? (isNewer
+                                                ? '兼容当前设备，可安装更新'
+                                                : (sameAsCurrent ? '与当前运行版本一致，已是最新，无需更新' : '清单版本不高于当前版本，无需更新'))
+                                            : '不兼容：${checkRes['reason'] ?? '未知原因'}',
                                         style: context.text.bodySmall?.copyWith(fontSize: 12, color: pm.muted),
                                       ),
                                     ],
@@ -533,6 +540,7 @@ class _SettingsPageState extends State<SettingsPage> {
                               ],
                             ),
                             const SizedBox(height: 8),
+                            TpInfoRow(label: '当前内核', value: store.effectiveKernelVersion),
                             if ((manifest['abiName']?.toString() ?? '').isNotEmpty) TpInfoRow(label: '内核 ABI', value: manifest['abiName'].toString()),
                             if ((manifest['minAppVersion']?.toString() ?? '').isNotEmpty) TpInfoRow(label: '最低 App 版本', value: manifest['minAppVersion'].toString()),
                             if (((manifest['size'] as num?) ?? 0) > 0) TpInfoRow(label: '安装包大小', value: formatBytes((manifest['size'] as num).toDouble())),
@@ -544,11 +552,21 @@ class _SettingsPageState extends State<SettingsPage> {
                               Text(manifest['notes'].toString(), style: context.text.bodySmall?.copyWith(fontSize: 12.5, height: 1.45)),
                             ],
                             const SizedBox(height: 10),
-                            PmPrimaryButton(
-                              label: store.kernelBusy ? '正在安装…' : (isNewer ? '下载、校验并安装 v$version' : '重新下载并安装 v$version'),
-                              icon: Icons.system_update_alt_rounded,
-                              onPressed: (store.kernelChecking || !compatible) ? null : () => store.installKernelUpdate(),
-                            ),
+                            if (isNewer)
+                              PmPrimaryButton(
+                                label: store.kernelBusy ? '正在安装…' : '下载、校验并安装 v$version',
+                                icon: Icons.system_update_alt_rounded,
+                                onPressed: (store.kernelChecking || !compatible) ? null : () => store.installKernelUpdate(),
+                              )
+                            else if (compatible)
+                              Align(
+                                alignment: Alignment.centerLeft,
+                                child: TextButton.icon(
+                                  onPressed: (store.kernelChecking || store.kernelBusy) ? null : () => store.installKernelUpdate(),
+                                  icon: const Icon(Icons.system_update_alt_rounded, size: 18),
+                                  label: Text(store.kernelBusy ? '正在安装…' : '重新安装同版本（修复 / 回滚用）', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                                ),
+                              ),
                           ],
                         ),
                       ),
@@ -591,7 +609,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                 confirmDialog(
                                   context,
                                   title: '移除独立更新内核',
-                                  message: '将删除应用数据目录中已安装的独立内核，重启后回退到 APK 内置的 EasyTier ${info['bundledVersion'] ?? '2.7.1'}。确定继续吗？',
+                                  message: '将删除应用数据目录中已安装的独立内核，重启后回退到 APK 内置的 EasyTier ${store.bundledKernelVersion}。确定继续吗？',
                                   confirmLabel: '移除并回退',
                                   destructive: true,
                                   onConfirm: () async {
@@ -687,7 +705,7 @@ class _SettingsPageState extends State<SettingsPage> {
                     TpInfoRow(label: '包名', value: store.packageName, selectable: true),
                     TpInfoRow(label: '设备 ABI', value: store.deviceAbi),
                     TpInfoRow(label: 'Android SDK', value: 'API ${store.appInfo['sdkInt'] ?? '-'}'),
-                    TpInfoRow(label: 'EasyTier 内置内核', value: info['bundledVersion']?.toString() ?? '2.7.1'),
+                    TpInfoRow(label: 'EasyTier 内置内核', value: store.bundledKernelVersion),
                     TpInfoRow(label: 'EasyTier 当前内核', value: store.effectiveKernelVersion),
                     if (_coreAbi.isNotEmpty) TpInfoRow(label: 'Rust 核心 ABI', value: _coreAbi, selectable: true),
                     const SizedBox(height: 8),

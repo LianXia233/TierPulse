@@ -120,7 +120,7 @@ pub fn validate_artifact(params: &Value) -> Result<Value, String> {
 fn parse_version_nums(v: &str) -> Vec<u64> {
     let mut out = Vec::new();
     let mut cur = String::new();
-    for ch in v.trim().trim_start_matches('v').chars() {
+    for ch in v.trim().trim_start_matches(['v', 'V']).chars() {
         if ch.is_ascii_digit() {
             cur.push(ch);
         } else if !cur.is_empty() {
@@ -132,13 +132,53 @@ fn parse_version_nums(v: &str) -> Vec<u64> {
     out
 }
 
+/// 解析版本号：`[v]主版本[+tp.N][+其它]`。
+/// - 主版本：`+`/`-` 之前的数字段（如 2.7.1）
+/// - TierPulse 修订号：`+tp.N`（大小写不敏感；缺省视为 0）
+/// - 其它 `+` 后缀：仅作数字兜底比较
+fn parse_version(v: &str) -> (Vec<u64>, u64, Vec<u64>) {
+    let s = v.trim();
+    let s = s.strip_prefix('v').or_else(|| s.strip_prefix('V')).unwrap_or(s);
+    let (core_part, suffix) = match s.split_once('+') {
+        Some((core, rest)) => (core, Some(rest)),
+        None => (s, None),
+    };
+    let core = parse_version_nums(core_part);
+    let mut tp_rev: u64 = 0;
+    let mut extra: Vec<u64> = Vec::new();
+    if let Some(suf) = suffix {
+        let lower = suf.trim().to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("tp") {
+            let digits: String = rest.chars().skip_while(|c| !c.is_ascii_digit()).take_while(|c| c.is_ascii_digit()).collect();
+            if !digits.is_empty() {
+                tp_rev = digits.parse::<u64>().unwrap_or(0);
+            }
+        } else {
+            extra = parse_version_nums(&lower);
+        }
+    }
+    (core, tp_rev, extra)
+}
+
 pub fn compare_versions(a: &str, b: &str) -> i32 {
-    let va = parse_version_nums(a);
-    let vb = parse_version_nums(b);
-    let n = va.len().max(vb.len());
+    let (ca, ta, ea) = parse_version(a);
+    let (cb, tb, eb) = parse_version(b);
+    // 1. 主版本数字段逐段比较（2.7.2 > 2.7.1+tp.99）
+    let n = ca.len().max(cb.len());
     for i in 0..n {
-        let x = *va.get(i).unwrap_or(&0);
-        let y = *vb.get(i).unwrap_or(&0);
+        let x = *ca.get(i).unwrap_or(&0);
+        let y = *cb.get(i).unwrap_or(&0);
+        if x > y { return 1; }
+        if x < y { return -1; }
+    }
+    // 2. TierPulse 修订号比较（+tp.10 > +tp.2 > 无后缀）
+    if ta > tb { return 1; }
+    if ta < tb { return -1; }
+    // 3. 其它 + 后缀兜底
+    let m = ea.len().max(eb.len());
+    for i in 0..m {
+        let x = *ea.get(i).unwrap_or(&0);
+        let y = *eb.get(i).unwrap_or(&0);
         if x > y { return 1; }
         if x < y { return -1; }
     }
@@ -288,6 +328,43 @@ mod tests {
         assert_eq!(compare_versions("2.7.1+tp.2", "2.7.1+tp.1"), 1);
         assert_eq!(compare_versions("2.7.1", "2.7.1"), 0);
         assert_eq!(compare_versions("2.6.9", "2.7.0"), -1);
+        // 内置版本与独立内核清单版本完全一致时绝不能误报更新
+        assert_eq!(compare_versions("2.7.1+tp.1", "2.7.1+tp.1"), 0);
+        // 前导 v、大小写、数字前导零视为同一版本
+        assert_eq!(compare_versions("v2.7.1+tp.1", "2.7.1+tp.1"), 0);
+        assert_eq!(compare_versions("2.7.1+TP.1", "2.7.1+tp.1"), 0);
+        assert_eq!(compare_versions("2.7.1+tp.01", "2.7.1+tp.1"), 0);
+        // +tp.N 按数字比较而非字符串比较
+        assert_eq!(compare_versions("2.7.1+tp.10", "2.7.1+tp.2"), 1);
+        assert_eq!(compare_versions("2.7.1+tp.9", "2.7.1+tp.10"), -1);
+        // 主版本优先于修订号
+        assert_eq!(compare_versions("2.7.2+tp.1", "2.7.1+tp.9"), 1);
+        assert_eq!(compare_versions("2.7.1+tp.1", "2.7.1"), 1);
+    }
+
+    #[test]
+    fn same_manifest_version_is_not_newer() {
+        let manifest = json!({
+            "schema": 1,
+            "version": "2.7.1+tp.1",
+            "abi": "easytier-android-jni-v1",
+            "minAppVersion": "1.0.0",
+            "notes": "test",
+            "assets": {
+                "arm64-v8a": { "url": "https://example.com/kernel-arm64.so", "sha256": "a".repeat(64), "size": 123456 }
+            }
+        });
+        let out = parse_manifest(&json!({
+            "text": manifest.to_string(), "currentVersion": "2.7.1+tp.1",
+            "appVersion": "1.0.0", "deviceAbi": "arm64-v8a"
+        })).unwrap();
+        assert_eq!(out["compatible"], true, "{out}");
+        assert_eq!(out["isNewer"], false, "{out}");
+        let out2 = parse_manifest(&json!({
+            "text": manifest.to_string(), "currentVersion": "v2.7.1+TP.1",
+            "appVersion": "1.0.0", "deviceAbi": "arm64-v8a"
+        })).unwrap();
+        assert_eq!(out2["isNewer"], false, "{out2}");
     }
 
     #[test]

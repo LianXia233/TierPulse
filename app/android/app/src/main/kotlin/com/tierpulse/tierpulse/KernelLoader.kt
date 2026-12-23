@@ -19,7 +19,9 @@ import java.io.FileOutputStream
  */
 object KernelLoader {
     private const val TAG = "TierpulseKernel"
-    const val BUNDLED_VERSION = "2.7.1"
+    // 内置内核版本与独立内核发布共用 tools/kernel-version.txt（构建时由 Gradle 注入 BuildConfig），
+    // 绝不能在此硬编码，否则内置版本与清单版本不一致会误报有内核更新。
+    val BUNDLED_VERSION: String = BuildConfig.BUNDLED_KERNEL_VERSION
     private const val KERNEL_LIB = "libeasytier_android_jni.so"
 
     @Volatile private var loaded = false

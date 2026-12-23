@@ -166,7 +166,10 @@ jobs:
       - name: Build release APK (arm64-v8a)
         working-directory: app
         run: |
-          flutter build apk --release --target-platform android-arm64 --dart-define=TIERPULSE_GITHUB_REPO=${{ github.repository }}
+          KERNEL_VERSION="$(tr -d '[:space:]' < ../tools/kernel-version.txt)"
+          flutter build apk --release --target-platform android-arm64 \
+            --dart-define=TIERPULSE_GITHUB_REPO=${{ github.repository }} \
+            --dart-define=TIERPULSE_BUNDLED_KERNEL_VERSION="$KERNEL_VERSION"
           mkdir -p ../dist
           VERSION="${INPUT_VERSION:-}"
           if [ -z "$VERSION" ] && [[ "${GITHUB_REF_NAME:-}" == v* ]]; then VERSION="${GITHUB_REF_NAME#v}"; fi

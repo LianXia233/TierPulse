@@ -899,7 +899,7 @@ class _KernelTestToolState extends State<_KernelTestTool> {
               TpInfoRow(label: '加载状态', value: loaded ? '已加载' : '未加载', valueColor: loaded ? pm.ok : pm.warn),
               TpInfoRow(label: '当前内核版本', value: _info['version']?.toString() ?? AppScope.of(context).effectiveKernelVersion),
               TpInfoRow(label: '版本来源', value: _info['usingUpdate'] == true ? '独立更新内核（filesDir）' : 'APK 内置内核'),
-              TpInfoRow(label: '内置版本', value: _info['bundledVersion']?.toString() ?? '2.7.1'),
+              TpInfoRow(label: '内置版本', value: (_info['bundledVersion']?.toString() ?? '').isNotEmpty ? _info['bundledVersion'].toString() : AppScope.of(context).bundledKernelVersion),
               if ((_info['path']?.toString() ?? '').isNotEmpty) TpInfoRow(label: '加载路径', value: _info['path'].toString(), selectable: true),
               if ((_info['abi']?.toString() ?? '').isNotEmpty) TpInfoRow(label: '内核 ABI', value: _info['abi'].toString()),
               if (_coreAbi.isNotEmpty) TpInfoRow(label: 'Rust 核心 ABI', value: _coreAbi),
